@@ -306,8 +306,9 @@ export async function buildApp(
     generationPlanRepo && generationTrialRepo
       ? new PlanService(generationPlanRepo, generationTrialRepo)
       : null;
+  const sharedQueue = createSharedQueueStore(process.env, managedDb ?? undefined);
   await app.register(registerJobRoutes, {
-    Store: createSharedQueueStore(process.env),
+    Store: sharedQueue,
     jwtSecret: process.env.JWT_SECRET ?? 'dev-secret-change-in-production',
     ...(managedDb ? { db: managedDb } : {}),
     ...(generationPlanService
@@ -328,7 +329,7 @@ export async function buildApp(
   const quotaDb = options.quotaDb ?? managedDb;
   if (quotaDb) {
     const queueEnv = parseQueueEnv(process.env);
-    const jobStore = createSharedQueueStore(process.env);
+    const jobStore = sharedQueue;
     const quotaRepo = new QuotaReservationRepository(quotaDb);
     const quotaLedger = new QuotaLedger(quotaRepo);
     const jobStatusAdapter = new QueueJobStatusAdapter(jobStore, {
@@ -362,7 +363,7 @@ export async function buildApp(
   // uploads service and one queue store, so the reserved row, the byte write,
   // and the extraction enqueue all observe the same state.
   const uploadsDbForRoutes = managedDb ?? options.uploadsDb;
-  const sourcesQueueStore = managedDb ? createSharedQueueStore(process.env) : undefined;
+  const sourcesQueueStore = managedDb ? sharedQueue : undefined;
   // One service shared by both route modules: the intent route creates the row
   // and the content PUT writes its bytes, so they MUST see the same store.
   const sourcesUploadsService = createUploadsService({

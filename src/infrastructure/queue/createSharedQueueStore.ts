@@ -1,4 +1,5 @@
-import { createDatabase } from '../database/db.js';
+import { createDatabase, type Database } from '../database/db.js';
+import { parseDatabaseEnv } from '../../config/database.env.js';
 import { InMemoryQueueStore } from './adapters/memory-store.js';
 import { PostgresQueueStore } from './adapters/pglite/PostgresQueueStore.js';
 import type { QueueStore } from './adapters/queue-store.js';
@@ -14,10 +15,19 @@ import type { QueueStore } from './adapters/queue-store.js';
  * worker) running with this fallback WILL NOT see each other's jobs. The
  * worker crash-loop skill flagged this exact regression before.
  */
-export function createSharedQueueStore(env: NodeJS.ProcessEnv = process.env): QueueStore {
+export function createSharedQueueStore(
+  env: NodeJS.ProcessEnv = process.env,
+  sharedDb?: Database,
+): QueueStore {
+  if (sharedDb) return new PostgresQueueStore(sharedDb);
   const url = env['DATABASE_URL'];
   if (url && url.length > 0) {
-    const db = createDatabase({ connectionString: url });
+    const config = parseDatabaseEnv(env);
+    const db = createDatabase({
+      connectionString: url,
+      poolMax: config.poolMax,
+      ssl: config.sslMode === 'require',
+    });
     return new PostgresQueueStore(db);
   }
   return new InMemoryQueueStore();

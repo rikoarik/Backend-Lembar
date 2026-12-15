@@ -42,6 +42,7 @@ export function createDatabase(options: CreateDatabaseOptions): Database {
   const poolConfig: PoolConfig = {
     connectionString: options.connectionString,
     max: options.poolMax ?? 10,
+    ...(process.env.VERCEL === '1' ? { idleTimeoutMillis: 5000, connectionTimeoutMillis: 5000 } : {}),
     ssl: options.ssl ?? false,
     application_name: 'lembar-backend',
   };
