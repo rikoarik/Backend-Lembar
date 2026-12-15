@@ -19,6 +19,7 @@ export interface ShareLink {
   workspaceId: string;
   /** The assessment this link grants access to */
   assessmentId: string;
+  assessmentVersionId?: string;
   /** High-entropy token: 32 bytes random, hex-encoded (64 chars) */
   token: string;
   /** ISO-8601 when this link expires */

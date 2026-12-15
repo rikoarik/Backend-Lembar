@@ -1,3 +1,4 @@
+import { sessionFixture } from '../../helpers/sessionFixture.js';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +22,7 @@ const hasDb = DATABASE_URL.length > 0;
 
 // Must match app.ts default: process.env.JWT_SECRET || 'dev-secret-change-in-production'
 const JWT_SECRET = process.env['JWT_SECRET'] ?? 'dev-secret-change-in-production';
-const SUPERADMIN_ID = '00000000-0000-0000-0000-000000000001';
+const { userId: SUPERADMIN_ID } = sessionFixture('superadmin');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(here, '..', '..', '..');
@@ -99,7 +100,10 @@ describe.skipIf(!hasDb)('marketing page seed migration (0043)', () => {
         headers: makeAuth(),
       });
       expect(response.statusCode).toBe(200);
-      const slugs = response.json().data.map((page: { slug: string }) => page.slug).sort();
+      const slugs = response
+        .json()
+        .data.map((page: { slug: string }) => page.slug)
+        .sort();
       expect(slugs).toEqual([...PUBLIC_PAGE_SLUGS].sort());
     } finally {
       await app.close();

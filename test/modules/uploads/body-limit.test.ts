@@ -1,3 +1,4 @@
+import { sessionFixture } from '../../helpers/sessionFixture.js';
 /**
  * BUG-18 — intake body-limit contract.
  *
@@ -12,11 +13,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { buildApp } from '../../../src/bootstrap/app.js';
-import { generateJwt } from '../../../src/modules/auth/infrastructure/jwtMultiRole.js';
 import { DEFAULT_SOURCE_UPLOAD_MAX_BYTES } from '../../../src/modules/uploads/policy/UploadPolicies.js';
 
-const JWT_SECRET = 'dev-secret-change-in-production';
-const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111';
 const INTAKE_URL = '/v1/uploads/sources/intake';
 
 type App = Awaited<ReturnType<typeof buildApp>>;
@@ -44,12 +42,7 @@ async function makeApp(): Promise<App> {
   return app;
 }
 
-function token(): string {
-  return generateJwt(
-    { userId: 'user-body-limit', email: 'u@test', roles: ['teacher'], workspaceId: WORKSPACE_ID },
-    { secret: JWT_SECRET, expiryDays: 1 },
-  );
-}
+const { token } = sessionFixture('teacher');
 
 /** A byte-exact valid-looking PDF: `%PDF-` head, filler, `%%EOF` inside the tail window. */
 function pdfOfSize(byteSize: number): Buffer {

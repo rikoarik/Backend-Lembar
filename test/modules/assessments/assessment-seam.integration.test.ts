@@ -251,6 +251,12 @@ describe.skipIf(!HAS_DB)('assessment seam — API and worker share one Postgres 
     );
     const ids = ownWorkspaces.rows.map((row) => row.id);
     if (ids.length === 0) return;
+    await pool.query('DELETE FROM assessment_attempts WHERE workspace_id = ANY($1::text[])', [ids]);
+    await pool.query('DELETE FROM share_links WHERE workspace_id = ANY($1::text[])', [ids]);
+    await pool.query(
+      'DELETE FROM assessment_finalization WHERE workspace_id::text = ANY($1::text[])',
+      [ids],
+    );
     await pool.query(
       `DELETE FROM question_audit_log
         WHERE workspace_id::text = ANY($1::text[])`,
@@ -308,6 +314,122 @@ describe.skipIf(!HAS_DB)('assessment seam — API and worker share one Postgres 
     );
     return { assessmentId, versionId };
   }
+
+  it('keeps reviewed text, options, IDs and key consistent across print, share, autosave, grading and CSV', async () => {
+    clearMockFixtures();
+    const { assessmentId, versionId } = await seedAssessment({ title: 'Final review' });
+    const pool = getPool(db)!;
+    const handler = buildWorkerHandler({
+      assessmentsStore: new PostgresAssessmentsStore(db),
+      generationStore: new PostgresQuestionGenerationStore(pool),
+      reviewStore: new PostgresQuestionReviewStore(db),
+    });
+    const job = makeJobContext({
+      workspaceId,
+      actorId: userId,
+      assessmentId,
+      assessmentVersionId: versionId,
+      sequences: [0, 1],
+    });
+    (
+      job.payload as { blueprintItems: Array<{ questionType: string }> }
+    ).blueprintItems[1]!.questionType = 'essay';
+    expect((await handler.handle(job)).status).toBe('success');
+    const app = await buildApiApp();
+    const headers = { authorization: 'Bearer ' + signToken(userId, workspaceId) };
+    const base =
+      '/v1/workspaces/' + workspaceId + '/assessments/' + assessmentId + '/versions/' + versionId;
+    const list = await app.inject({ method: 'GET', url: base + '/questions', headers });
+    const rows = list.json().data.questions as Array<{
+      id: string;
+      originalQuestionId: string;
+      questionType: string;
+      etag: string;
+    }>;
+    const mc = rows.find((q) => q.questionType === 'multiple_choice')!;
+    const essay = rows.find((q) => q.questionType === 'essay')!;
+    expect(essay).toBeDefined();
+    const options = [
+      { key: 'A', text: '5' },
+      { key: 'B', text: '3' },
+    ];
+    const edit = await app.inject({
+      method: 'PATCH',
+      url: base + '/questions/' + mc.id,
+      headers: { ...headers, 'if-match': mc.etag },
+      payload: { stem: '1+2?', answer: 'B', options, explanation: 'Tiga' },
+    });
+    expect(edit.statusCode, edit.body).toBe(200);
+    const accept = await app.inject({
+      method: 'POST',
+      url: base + '/bulk-accept',
+      headers,
+      payload: { questionIds: rows.map((q) => q.id) },
+    });
+    expect(accept.statusCode, accept.body).toBe(200);
+    const publish = () =>
+      app.inject({ method: 'POST', url: '/v1/shares', headers, payload: { assessmentId } });
+    expect((await publish()).statusCode).toBe(409);
+    const final = await app.inject({
+      method: 'POST',
+      url: base + '/finalize',
+      headers,
+      payload: { acknowledged: true },
+    });
+    expect(final.statusCode, final.body).toBe(200);
+    const root = '/v1/assessments/' + assessmentId;
+    const print = await app.inject({ method: 'GET', url: root + '/print', headers });
+    expect(print.json().data.questions[0]).toMatchObject({ stem: '1+2?', answer: 'B', options });
+    for (const copy of ['student', 'teacher']) {
+      const pdf = await app.inject({ method: 'GET', url: root + '/pdf?copy=' + copy, headers });
+      expect(pdf.rawPayload.subarray(0, 4).toString()).toBe('%PDF');
+    }
+    const link = await publish();
+    expect(link.statusCode, link.body).toBe(201);
+    const token = link.json().data.token;
+    // A later draft must never replace a student's published questions.
+    await pool.query(
+      "INSERT INTO assessment_versions(id,assessment_id,workspace_id,version,status,config_snapshot,schema_version) VALUES ($1,$2,$3,2,'draft','{}'::jsonb,'1')",
+      [randomUUID(), assessmentId, workspaceId],
+    );
+    const path = '/v1/public/shares/' + token;
+    for (const url of [path, '/v1/shares/' + token]) {
+      const view = await app.inject({ method: 'GET', url });
+      expect(view.statusCode).toBe(200);
+      const questions = view.json().data.questions;
+      expect(questions[0]).toMatchObject({ id: mc.originalQuestionId, stem: '1+2?', options });
+      for (const q of questions) {
+        expect(q).not.toHaveProperty('answer');
+        expect(q).not.toHaveProperty('explanation');
+      }
+    }
+    for (const answer of ['A', 'B']) {
+      const start = await app.inject({
+        method: 'POST',
+        url: path + '/attempts',
+        payload: { guestName: 'Student ' + answer },
+      });
+      expect(start.statusCode).toBe(201);
+      const attempt = path + '/attempts/' + start.json().data.id;
+      const save = await app.inject({
+        method: 'PUT',
+        url: attempt + '/answers',
+        payload: {
+          answers: { [mc.originalQuestionId]: answer, [essay.originalQuestionId]: 'Essay' },
+        },
+      });
+      expect(save.statusCode).toBe(200);
+      const submit = await app.inject({ method: 'POST', url: attempt + '/submit', payload: {} });
+      expect(submit.json().data).toMatchObject({
+        rawScore: answer === 'A' ? 0 : 1,
+        maxScore: 1,
+        needsGrading: true,
+      });
+    }
+    const csv = await app.inject({ method: 'GET', url: root + '/results.csv', headers });
+    expect(csv.body).toContain('"Student A","","0","1","true"');
+    expect(csv.body).toContain('"Student B","","1","1","true"');
+  });
 
   it('worker-written generated + reviewed rows are read back by a separately built API process', async () => {
     const { assessmentId, versionId } = await seedAssessment({ title: 'Seam Roundtrip' });

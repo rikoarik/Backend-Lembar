@@ -131,7 +131,7 @@ export class LocalFilesystemAdapter implements StorageAdapter {
   }
 
   private async ensureParent(key: string): Promise<void> {
-    await mkdir(path.dirname(this.objectPath(key)), { recursive: true });
+    await mkdir(path.dirname(this.objectPath(key)), { recursive: true, mode: 0o700 });
   }
 
   private async readManifest(key: string): Promise<LocalManifest> {

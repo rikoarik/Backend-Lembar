@@ -1,3 +1,4 @@
+import { sessionFixture } from '../../helpers/sessionFixture.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { buildApp } from '../../../src/bootstrap/app.js';
@@ -20,12 +21,17 @@ const hasDb = DATABASE_URL.length > 0;
 // Must match app.ts default: process.env.JWT_SECRET || 'dev-secret-change-in-production'
 const JWT_SECRET = process.env['JWT_SECRET'] ?? 'dev-secret-change-in-production';
 // Must be a valid UUID — updated_by column is uuid type
-const SUPERADMIN_ID = '00000000-0000-0000-0000-000000000001';
+const { userId: SUPERADMIN_ID } = sessionFixture('superadmin');
 
 function makeAuth(): { authorization: string } {
   return {
     authorization: `Bearer ${generateJwt(
-      { userId: SUPERADMIN_ID, email: 'superadmin@lembar.test', roles: ['superadmin'], workspaceId: null },
+      {
+        userId: SUPERADMIN_ID,
+        email: 'superadmin@lembar.test',
+        roles: ['superadmin'],
+        workspaceId: null,
+      },
       { secret: JWT_SECRET, expiryDays: 1 },
     )}`,
   };
@@ -309,11 +315,19 @@ describe.skipIf(!hasDb)('B6-06 marketing CMS authoring ops', () => {
     const app = await buildApp({ logger: false, marketingDb: db });
     await app.ready();
     try {
-      const list = await app.inject({ method: 'GET', url: '/v1/ops/marketing/pages', headers: makeAuth() });
+      const list = await app.inject({
+        method: 'GET',
+        url: '/v1/ops/marketing/pages',
+        headers: makeAuth(),
+      });
       expect(list.statusCode).toBe(200);
       expect(list.json().data.map((page: { slug: string }) => page.slug)).toEqual(['home']);
       // Non-allowed slug: anti-enumeration 404
-      const internal = await app.inject({ method: 'GET', url: '/v1/ops/marketing/pages/internal-only', headers: makeAuth() });
+      const internal = await app.inject({
+        method: 'GET',
+        url: '/v1/ops/marketing/pages/internal-only',
+        headers: makeAuth(),
+      });
       expect(internal.statusCode).toBe(404);
     } finally {
       await app.close();

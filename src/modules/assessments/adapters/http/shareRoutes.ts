@@ -1,3 +1,4 @@
+import { finalQuestions, sharedExam } from '../../application/finalQuestions.js';
 /**
  * B5-03 — HTTP routes for controlled share links.
  *
@@ -15,7 +16,7 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { ApiError, buildErrorEnvelope } from '../../../../common/errors/envelope.js';
 import type { ShareLinkService } from '../../application/ShareLinkService.js';
 import type { AssessmentsStore } from '../../domain/Assessment.js';
-import type { QuestionGenerationStore } from '../../domain/QuestionGeneration.js';
+import type { QuestionReviewStore } from '../../domain/QuestionReview.js';
 import { assessmentPrivateAuth, jwtWorkspace } from './privateAuth.js';
 import { rateLimit } from '../../../../common/security/rateLimit.js';
 
@@ -43,8 +44,8 @@ interface CreateShareBody {
 }
 
 export interface RegisterShareRoutesOptions {
-  assessmentsStore?: AssessmentsStore;
-  questionStore?: QuestionGenerationStore;
+  assessmentsStore: AssessmentsStore;
+  reviewStore: QuestionReviewStore;
   jwtSecret: string;
 }
 
@@ -53,7 +54,7 @@ export async function registerShareRoutes(
   service: ShareLinkService,
   options: RegisterShareRoutesOptions,
 ): Promise<void> {
-  const { assessmentsStore, questionStore } = options;
+  const { assessmentsStore, reviewStore } = options;
   const privateAuth = assessmentPrivateAuth({ jwtSecret: options.jwtSecret });
 
   /**
@@ -119,22 +120,20 @@ export async function registerShareRoutes(
       }
 
       try {
-        if (assessmentsStore) {
-          const assessment = await assessmentsStore.getAssessmentById(
-            workspaceId,
-            body.assessmentId,
-          );
-          if (!assessment || assessment.status !== 'ready')
-            throw new ApiError({
-              code: 'RESOURCE_NOT_FOUND',
-              message: 'Assessment tidak tersedia untuk dibagikan.',
-              requestId: getRequestId(request),
-              status: 404,
-            });
-        }
+        const assessment = await assessmentsStore.getAssessmentById(workspaceId, body.assessmentId);
+        const version = await assessmentsStore.getLatestVersion(workspaceId, body.assessmentId);
+        if (!assessment || assessment.status !== 'ready' || !version)
+          throw new ApiError({
+            code: 'RESOURCE_NOT_FOUND',
+            message: 'Assessment tidak tersedia untuk dibagikan.',
+            requestId: getRequestId(request),
+            status: 404,
+          });
+        await finalQuestions(reviewStore, workspaceId, version.id, getRequestId(request));
         const link = await service.createShareLink({
           workspaceId,
           assessmentId: body.assessmentId,
+          assessmentVersionId: version.id,
           requestId: getRequestId(request),
           ...(body.ttlSeconds !== undefined ? { ttlSeconds: body.ttlSeconds } : {}),
         });
@@ -167,74 +166,43 @@ export async function registerShareRoutes(
       },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
-    const { token } = request.params as { token: string };
+      const { token } = request.params as { token: string };
 
-    try {
-      const link = await service.validateToken(token, getRequestId(request));
-
-      // B4: Fetch assessment title and questions
-      let title: string | null = null;
-      let questions: unknown[] = [];
-
-      if (assessmentsStore) {
-        try {
-          const assessment = await assessmentsStore.getAssessmentById(
-            link.workspaceId,
-            link.assessmentId,
-          );
-          if (assessment) {
-            title = assessment.title;
-
-            if (questionStore) {
-              const latestVersion = await assessmentsStore.getLatestVersion(
-                link.workspaceId,
-                link.assessmentId,
-              );
-              if (latestVersion) {
-                const rawQuestions = await questionStore.getQuestionsByAssessmentVersionId(
-                  link.workspaceId,
-                  latestVersion.id,
-                );
-                questions = rawQuestions.map((q) => ({
-                  id: q.id,
-                  blueprintSequence: q.blueprintSequence,
-                  questionType: q.questionType,
-                  difficulty: q.difficulty,
-                  stem: q.stem,
-                  options: q.options,
-                }));
-              }
-            }
-          }
-        } catch {
-          // Public response remains sanitized and does not leak storage errors.
-        }
-      }
-
-      // Extract durationMinutes from configSnapshot if available
-      let durationMinutes: number | null = null;
       try {
-        if (assessmentsStore) {
-          const latestVer = await assessmentsStore.getLatestVersion(link.workspaceId, link.assessmentId);
-          const snap = latestVer?.configSnapshot as unknown as Record<string, unknown> | undefined;
-          const d = snap?.['durationMinutes'];
-          if (typeof d === 'number') durationMinutes = d;
-        }
-      } catch { /* non-fatal */ }
+        const link = await service.validateToken(token, getRequestId(request));
 
-      return reply.status(200).send({
-        data: {
-          assessmentId: link.assessmentId,
-          title,
-          expiresAt: link.expiresAt,
-          ...(durationMinutes !== null ? { durationMinutes } : {}),
-          questions,
-        },
-      });
-    } catch (err) {
-      handleError(err, request, reply);
-    }
-  });
+        const {
+          assessment,
+          version,
+          questions: reviewed,
+        } = await sharedExam(options, link, getRequestId(request));
+        const title = assessment.title;
+        const questions = reviewed.map((q) => ({
+          id: q.originalQuestionId,
+          blueprintSequence: q.blueprintSequence,
+          questionType: q.questionType,
+          difficulty: q.difficulty,
+          stem: q.stem,
+          options: q.options.map(({ key, text }) => ({ key, text })),
+        }));
+        const snap = version.configSnapshot as unknown as Record<string, unknown>;
+        const durationMinutes =
+          typeof snap['durationMinutes'] === 'number' ? snap['durationMinutes'] : null;
+
+        return reply.status(200).send({
+          data: {
+            assessmentId: link.assessmentId,
+            title,
+            expiresAt: link.expiresAt,
+            ...(durationMinutes !== null ? { durationMinutes } : {}),
+            questions,
+          },
+        });
+      } catch (err) {
+        handleError(err, request, reply);
+      }
+    },
+  );
 
   /**
    * DELETE /v1/shares/:token/revoke

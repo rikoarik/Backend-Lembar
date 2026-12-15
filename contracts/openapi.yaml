@@ -3092,7 +3092,7 @@ paths:
                   description: Link expiry in seconds (default 7 days)
       responses:
         "201":
-          description: Share link created
+          description: Share link pinned to the confirmed final assessment version
           content:
             application/json:
               schema:
@@ -3105,6 +3105,10 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The requested assessment version must be finalized before sharing.
 
   /v1/shares/{token}:
     get:

@@ -99,6 +99,13 @@
       "when": 1790725000002,
       "tag": "0045_jwt_users_session_version",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797292800000,
+      "tag": "0046_pin_share_version",
+      "breakpoints": true
     }
   ]
 }

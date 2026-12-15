@@ -65,7 +65,10 @@ function makeGQ(id: string, seq: number, wsId: string, avId: string): GeneratedQ
     questionType: 'multiple_choice',
     difficulty: 'easy',
     stem: `Question ${seq}?`,
-    options: [{ key: 'A', text: 'Yes' }, { key: 'B', text: 'No' }],
+    options: [
+      { key: 'A', text: 'Yes' },
+      { key: 'B', text: 'No' },
+    ],
     answer: 'A',
     explanation: 'A is correct.',
     sourceIds: [],
@@ -165,7 +168,11 @@ async function buildTestApp(rootDir: string) {
 
   await registerPrintRoutes(app, printService, { jwtSecret: 'test-secret' });
   await registerArtifactRoutes(app, printArtifactService, { jwtSecret: 'test-secret' });
-  await registerShareRoutes(app, shareLinkService, { jwtSecret: 'test-secret' });
+  await registerShareRoutes(app, shareLinkService, {
+    assessmentsStore,
+    reviewStore,
+    jwtSecret: 'test-secret',
+  });
 
   return {
     app,

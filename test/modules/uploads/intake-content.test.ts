@@ -1,3 +1,4 @@
+import { sessionFixture } from '../../helpers/sessionFixture.js';
 /**
  * BUG-22 — HTTP contract for intake/verify content validation.
  *
@@ -13,10 +14,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { buildApp } from '../../../src/bootstrap/app.js';
-import { generateJwt } from '../../../src/modules/auth/infrastructure/jwtMultiRole.js';
 
-const JWT_SECRET = 'dev-secret-change-in-production';
-const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111';
 const INTAKE_URL = '/v1/uploads/sources/intake';
 
 type App = Awaited<ReturnType<typeof buildApp>>;
@@ -41,12 +39,7 @@ async function makeApp(): Promise<App> {
   return app;
 }
 
-function token(): string {
-  return generateJwt(
-    { userId: 'user-bug22', email: 'u@test', roles: ['teacher'], workspaceId: WORKSPACE_ID },
-    { secret: JWT_SECRET, expiryDays: 1 },
-  );
-}
+const { token } = sessionFixture('teacher');
 
 /** Minimal valid PDF: `%PDF-` header plus a `%%EOF` trailer. */
 function validPdf(): Buffer {

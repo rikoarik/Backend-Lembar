@@ -10,7 +10,7 @@ import { createJwtAuthMiddleware } from '../../../src/common/middleware/jwtMulti
 
 describe('createJwtAuthMiddleware suspension check', () => {
   it('rejects suspended users when db returns a managed pool', async () => {
-    verifyJwt.mockReturnValue({ userId: 'u1', roles: ['subscriber'], workspaceId: 'w1' });
+    verifyJwt.mockReturnValue({ sv: 1, userId: 'u1', roles: ['subscriber'], workspaceId: 'w1' });
     getPool.mockReturnValue({
       query: vi.fn().mockResolvedValue({ rows: [{ suspended: true }] }),
     });
@@ -25,9 +25,15 @@ describe('createJwtAuthMiddleware suspension check', () => {
   });
 
   it('allows active users when db returns a managed pool', async () => {
-    verifyJwt.mockReturnValue({ userId: 'u1', roles: ['subscriber'], workspaceId: 'w1' });
+    verifyJwt.mockReturnValue({ sv: 1, userId: 'u1', roles: ['subscriber'], workspaceId: 'w1' });
     getPool.mockReturnValue({
-      query: vi.fn().mockResolvedValue({ rows: [{ suspended: false }] }),
+      query: vi
+        .fn()
+        .mockResolvedValue({
+          rows: [
+            { suspended: false, session_version: 1, workspace_id: 'w1', roles: ['subscriber'] },
+          ],
+        }),
     });
 
     const middleware = createJwtAuthMiddleware({

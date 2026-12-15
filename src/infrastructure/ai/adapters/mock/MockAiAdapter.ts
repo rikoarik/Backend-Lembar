@@ -90,6 +90,27 @@ function rawJsonFromSeed(seed: string): string {
   });
 }
 
+function defaultResponse(input: AiGenerateInput, seed: string): string {
+  if (input.promptTemplateId !== 'question-generation-v1') return rawJsonFromSeed(seed);
+  const kind = input.signals['questionType'];
+  const choice = kind === 'multiple_choice';
+  const binary = kind === 'true_false';
+  return JSON.stringify({
+    stem: binary ? 'Benar atau salah: 2 + 2 = 4.' : 'Berapa hasil 2 + 2?',
+    options: choice
+      ? ['4', '3', '2', '1'].map((text, i) => ({ key: String.fromCharCode(65 + i), text }))
+      : binary
+        ? [
+            { key: 'true', text: 'Benar' },
+            { key: 'false', text: 'Salah' },
+          ]
+        : [],
+    answer: choice ? 'A' : binary ? 'true' : '4',
+    explanation: 'Dua ditambah dua sama dengan empat.',
+    sourceIds: [],
+  });
+}
+
 export class MockAiAdapter implements ProductAiAdapter {
   public readonly meta: AiAdapterMeta = {
     driver: 'mock',
@@ -153,7 +174,7 @@ export class MockAiAdapter implements ProductAiAdapter {
         kind: 'succeeded',
         promptTemplateId: input.promptTemplateId,
         requestTokensEstimate: tokenEstimate(input.prompt.length),
-        responseText: rawJsonFromSeed(seed),
+        responseText: defaultResponse(input, seed),
         providerModelId: this.meta.providerModelId,
         providerRequestId: `mock_${seed}`,
       },

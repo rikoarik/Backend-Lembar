@@ -1,7 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import type { Server, IncomingMessage, ServerResponse } from 'node:http';
 
-import { installErrorHandler, registerErrorHandlers } from './errorHandlers.js';
+import { registerErrorHandlers } from './errorHandlers.js';
 import { registerRequestId } from '../common/middleware/request-id.js';
 import { parseDatabaseEnv } from '../config/database.env.js';
 import { parseQueueEnv } from '../config/queue.env.js';
@@ -14,7 +14,6 @@ import {
 } from '../infrastructure/database/db.js';
 import { registerJobRoutes } from '../infrastructure/queue/adapters/http/jobRoutes.js';
 import { createSharedQueueStore } from '../infrastructure/queue/createSharedQueueStore.js';
-import { registerAuthRoutes } from '../modules/auth/adapters/http/routes.js';
 import { registerJwtMultiRoleRoutes } from '../modules/auth/adapters/http/jwtMultiRoleRoutes.js';
 import { registerJwtAuthFlowRoutes } from '../modules/auth/adapters/http/jwtAuthFlowRoutes.js';
 import { registerPasswordResetRoutes } from '../modules/auth/adapters/http/passwordResetRoutes.js';
@@ -96,7 +95,6 @@ import { PrintArtifactService } from '../modules/assessments/application/PrintAr
 import { InMemoryPrintArtifactStore } from '../modules/assessments/persistence/InMemoryPrintArtifactStore.js';
 import { registerPrintRoutes } from '../modules/assessments/adapters/http/printRoutes.js';
 import { registerArtifactRoutes } from '../modules/assessments/adapters/http/artifactRoutes.js';
-import { InMemoryAdapter } from '../infrastructure/storage/InMemoryAdapter.js';
 
 // B2-05: Job status and recovery routes
 import { QueueJobStatusAdapter } from '../modules/jobs/adapters/QueueJobStatusAdapter.js';
@@ -122,10 +120,6 @@ import { registerOtpRoutes } from '../modules/auth/adapters/http/otpRoutes.js';
 // School routes
 import { SchoolService } from '../modules/school/application/SchoolService.js';
 import { SchoolDashboardService } from '../modules/school/application/SchoolDashboardService.js';
-import {
-  InMemorySchoolWorkspaceStore,
-  InMemorySchoolInvitationStore,
-} from '../modules/school/persistence/InMemorySchoolStores.js';
 import { PostgresSchoolWorkspaceStore } from '../modules/school/persistence/PostgresSchoolStores.js';
 import { PostgresSchoolInvitationStore } from '../modules/school/persistence/PostgresSchoolStores.js';
 import { registerSchoolRoutes } from '../modules/school/adapters/http/schoolRoutes.js';
@@ -518,7 +512,7 @@ export async function buildApp(
     await registerHistoryRoutes(app, historyService, assessmentAuth);
     await registerShareRoutes(app, shareLinkService, {
       assessmentsStore: assessmentStore,
-      questionStore: questionGenStore,
+      reviewStore: questionReviewStore,
       ...assessmentAuth,
     });
     if (managedDb) {
@@ -528,7 +522,7 @@ export async function buildApp(
           service: new DurableAttemptService(new PostgresAttemptStore(pool)),
           shareService: shareLinkService,
           assessmentsStore: assessmentStore,
-          questionStore: questionGenStore,
+          reviewStore: questionReviewStore,
           ...assessmentAuth,
         });
     }

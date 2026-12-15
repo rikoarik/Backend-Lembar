@@ -33,15 +33,29 @@ describe('durable public assessment contract', () => {
     await registerShareRoutes(
       app,
       {
-        validateToken: async () => ({ workspaceId: 'w', assessmentId: 'a', expiresAt: '' }),
+        validateToken: async () => ({
+          workspaceId: 'w',
+          assessmentId: 'a',
+          assessmentVersionId: 'v',
+          expiresAt: '',
+        }),
       } as never,
       {
         jwtSecret: 'secret',
         assessmentsStore: {
           getAssessmentById: async () => ({ title: 'Ready', status: 'ready' }),
-          getLatestVersion: async () => ({ id: 'v', status: 'ready' }),
+          getVersionById: async () => ({
+            id: 'v',
+            assessmentId: 'a',
+            configSnapshot: {},
+            status: 'ready',
+          }),
         } as never,
-        questionStore: { getQuestionsByAssessmentVersionId: async () => questions } as never,
+        reviewStore: {
+          getFinalization: async () => ({}),
+          listByAssessmentVersion: async () =>
+            questions.map((q) => ({ ...q, originalQuestionId: q.id, status: 'accepted' })),
+        } as never,
       },
     );
     const response = await app.inject({ method: 'GET', url: '/v1/shares/token' });
@@ -79,13 +93,27 @@ describe('durable public assessment contract', () => {
     await registerDurableAttemptRoutes(app, {
       service: {} as never,
       shareService: {
-        validateToken: async () => ({ workspaceId: 'w', assessmentId: 'a', expiresAt: '' }),
+        validateToken: async () => ({
+          workspaceId: 'w',
+          assessmentId: 'a',
+          assessmentVersionId: 'v',
+          expiresAt: '',
+        }),
       } as never,
       assessmentsStore: {
         getAssessmentById: async () => ({ title: 'Final', status: 'ready' }),
-        getLatestVersion: async () => ({ id: 'v', status: 'draft' }),
+        getVersionById: async () => ({
+          id: 'v',
+          assessmentId: 'a',
+          configSnapshot: {},
+          status: 'draft',
+        }),
       } as never,
-      questionStore: { getQuestionsByAssessmentVersionId: async () => questions } as never,
+      reviewStore: {
+        getFinalization: async () => ({}),
+        listByAssessmentVersion: async () =>
+          questions.map((q) => ({ ...q, originalQuestionId: q.id, status: 'accepted' })),
+      } as never,
       jwtSecret: 'test-secret',
     });
 
@@ -101,7 +129,7 @@ describe('durable public assessment contract', () => {
       service: {} as never,
       shareService: {} as never,
       assessmentsStore: {} as never,
-      questionStore: {} as never,
+      reviewStore: {} as never,
       jwtSecret: 'test-secret',
     });
     const response = await app.inject({ method: 'GET', url: '/v1/assessments/a/results' });

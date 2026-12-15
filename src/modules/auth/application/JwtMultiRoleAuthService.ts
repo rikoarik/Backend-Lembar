@@ -264,6 +264,11 @@ export class JwtMultiRoleAuthService {
     };
   }
 
+  async recoveryContact(identifier: string) {
+    const user = await this.findUserByIdentifier(identifier);
+    return user ? { id: user.id, email: user.email } : null;
+  }
+
   private async findUserByIdentifier(identifier: string) {
     const value = identifier.trim();
     if (!value) return null;

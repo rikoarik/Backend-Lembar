@@ -1,3 +1,4 @@
+import { finalQuestions } from './finalQuestions.js';
 /**
  * B5-01 — Print service: builds a versioned PrintDocument DTO from
  * an accepted/finalized assessment.
@@ -63,35 +64,22 @@ export class PrintService {
       });
     }
 
-    // Must be finalized to print
-    const finalization = await this.options.reviewStore.getFinalization(workspaceId, version.id);
-    if (!finalization) {
-      throw new ApiError({
-        code: 'STATE_CONFLICT',
-        message: 'Assessment must be finalized before printing',
-        status: 409,
-        requestId,
-      });
-    }
-
-    // Fetch accepted questions
-    const questions = await this.options.reviewStore.listByAssessmentVersion(
+    const { questions, finalization } = await finalQuestions(
+      this.options.reviewStore,
       workspaceId,
       version.id,
+      requestId,
     );
 
-    const printQuestions: PrintQuestion[] = questions
-      .filter((q) => q.status === 'accepted')
-      .sort((a, b) => a.blueprintSequence - b.blueprintSequence)
-      .map((q) => ({
-        sequence: q.blueprintSequence,
-        questionType: q.questionType,
-        difficulty: q.difficulty,
-        stem: q.stem,
-        options: q.options.map((o) => ({ key: o.key, text: o.text })),
-        answer: q.answer,
-        explanation: q.explanation,
-      }));
+    const printQuestions: PrintQuestion[] = questions.map((q) => ({
+      sequence: q.blueprintSequence,
+      questionType: q.questionType,
+      difficulty: q.difficulty,
+      stem: q.stem,
+      options: q.options.map((o) => ({ key: o.key, text: o.text })),
+      answer: q.answer,
+      explanation: q.explanation,
+    }));
 
     const doc: PrintDocument = {
       meta: {

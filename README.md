@@ -247,8 +247,8 @@ DATABASE_URL=postgres://...         # required when DATABASE_REQUIRED=true
 DATABASE_POOL_MAX=10                # default: 10
 DATABASE_SSL_MODE=disable|require   # default: disable
 DATABASE_REQUIRED=false             # default: false
-STORAGE_DRIVER=memory|local         # default: memory
-STORAGE_LOCAL_ROOT=/tmp/lembar      # required when STORAGE_DRIVER=local
+STORAGE_DRIVER=memory|local         # default: local with NODE_ENV=development, memory otherwise
+STORAGE_LOCAL_ROOT=/absolute/private/path # use the same volume on API and worker. Development defaults to ~/.local/share/forma-class/uploads
 PDF_RENDERER=stub|playwright        # default: stub; playwright throws by design
 PDF_RENDERER_DRIVER=stub|playwright # compatibility alias
 ```

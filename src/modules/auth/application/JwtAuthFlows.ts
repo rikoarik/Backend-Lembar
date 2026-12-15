@@ -11,6 +11,7 @@
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
+import { JwtMultiRoleAuthService } from './JwtMultiRoleAuthService.js';
 import { and, eq, sql } from 'drizzle-orm';
 
 import { throwApiError } from '../../../common/errors/apiError.js';
@@ -160,15 +161,13 @@ export class AuthRecoveryService {
    * Delivery goes through `notification_outbox`, which `NotificationService`
    * requires a template for; the outbox itself is only reachable through the
    * session-mode `auth_accounts` row. When that row is absent (the JWT-only
-   * account this deployment created) the token is still written to
-   * `password_resets` and the link is logged, so an operator can deliver it.
-   * The response is identical either way, so nothing leaks.
+   * account this deployment created), the reset hash is still persisted.
+   * Never return or log the link, including when delivery is unavailable.
    */
-  async requestRecovery(rawEmail: string): Promise<{ message: string }> {
-    const email = rawEmail.trim().toLowerCase();
-    if (!email) return { message: NEUTRAL_RECOVERY_MESSAGE };
-
-    const [user] = await this.db.select().from(jwtUsers).where(eq(jwtUsers.email, email)).limit(1);
+  async requestRecovery(identifier: string): Promise<{ message: string }> {
+    const user = await new JwtMultiRoleAuthService(this.db, this.jwtConfig).recoveryContact(
+      identifier,
+    );
     if (!user) return { message: NEUTRAL_RECOVERY_MESSAGE };
 
     const token = randomBytes(32).toString('base64url');

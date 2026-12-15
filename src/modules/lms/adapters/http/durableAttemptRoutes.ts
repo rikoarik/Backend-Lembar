@@ -1,15 +1,15 @@
+import { sharedExam } from '../../../assessments/application/finalQuestions.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { ApiError, buildErrorEnvelope } from '../../../../common/errors/envelope.js';
+import { buildErrorEnvelope } from '../../../../common/errors/envelope.js';
 import {
   assessmentPrivateAuth,
   jwtWorkspace,
 } from '../../../assessments/adapters/http/privateAuth.js';
 import type { ShareLinkService } from '../../../assessments/application/ShareLinkService.js';
 import type { AssessmentsStore } from '../../../assessments/domain/Assessment.js';
-import type { QuestionGenerationStore } from '../../../assessments/domain/QuestionGeneration.js';
+import type { QuestionReviewStore } from '../../../assessments/domain/QuestionReview.js';
 import {
   sanitizePublicQuestions,
-  type AuthoritativeQuestion,
   type DurableAttemptService,
 } from '../../application/DurableAttemptService.js';
 const starts = new Map<string, number[]>();
@@ -17,29 +17,24 @@ export interface Options {
   service: DurableAttemptService;
   shareService: ShareLinkService;
   assessmentsStore: AssessmentsStore;
-  questionStore: QuestionGenerationStore;
+  reviewStore: QuestionReviewStore;
   jwtSecret: string;
 }
 const rid = (r: FastifyRequest) => (r.headers['x-request-id'] as string | undefined) ?? 'unknown';
 async function context(o: Options, token: string, requestId: string) {
   const link = await o.shareService.validateToken(token, requestId);
-  const assessment = await o.assessmentsStore.getAssessmentById(
-    link.workspaceId,
-    link.assessmentId,
-  );
-  const version = await o.assessmentsStore.getLatestVersion(link.workspaceId, link.assessmentId);
-  if (!assessment || assessment.status !== 'ready' || !version)
-    throw new ApiError({
-      code: 'RESOURCE_NOT_FOUND',
-      message: 'Assessment tidak tersedia.',
-      requestId,
-      status: 404,
-    });
-  const questions = await o.questionStore.getQuestionsByAssessmentVersionId(
-    link.workspaceId,
-    version.id,
-  );
-  return { link, assessment, questions: questions as AuthoritativeQuestion[] };
+  const { assessment, questions } = await sharedExam(o, link, requestId);
+  return {
+    link,
+    assessment,
+    questions: questions.map((q) => ({
+      id: q.originalQuestionId,
+      questionType: q.questionType,
+      stem: q.stem,
+      options: q.options.map(({ key, text }) => ({ key, text })),
+      answer: q.answer,
+    })),
+  };
 }
 function validAnswers(v: unknown): v is Record<string, string> {
   return (

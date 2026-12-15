@@ -13,6 +13,7 @@ function makeService(): ShareLinkService {
       id: 'link-1',
       token: 'abc123',
       assessmentId: 'asmnt-1',
+      assessmentVersionId: 'v',
       workspaceId: 'ws-1',
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       revokedAt: null,
@@ -26,7 +27,19 @@ function makeService(): ShareLinkService {
 
 async function makeApp() {
   const app = Fastify();
-  await registerShareRoutes(app, makeService(), { jwtSecret: 'test-secret' });
+  await registerShareRoutes(app, makeService(), {
+    assessmentsStore: {
+      getAssessmentById: async () => ({ status: 'ready' }),
+      getVersionById: async () => ({ id: 'v', assessmentId: 'asmnt-1', configSnapshot: {} }),
+    } as never,
+    reviewStore: {
+      getFinalization: async () => ({}),
+      listByAssessmentVersion: async () => [
+        { originalQuestionId: 'q', status: 'accepted', options: [] },
+      ],
+    } as never,
+    jwtSecret: 'test-secret',
+  });
   await app.ready();
   return app;
 }

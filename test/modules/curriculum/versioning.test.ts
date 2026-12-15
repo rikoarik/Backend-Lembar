@@ -1,3 +1,4 @@
+import { sessionFixture } from '../../helpers/sessionFixture.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +18,7 @@ import {
 } from '../../../src/modules/curriculum/domain/CurriculumRepository.js';
 import { VersioningService } from '../../../src/modules/curriculum/domain/VersioningService.js';
 
+const adminSession = sessionFixture('superadmin');
 const STUB_BEARER = 'vitest-stub-bearer';
 const DATABASE_URL = process.env['DATABASE_URL'] ?? '';
 const hasDb = DATABASE_URL.length > 0;
@@ -225,7 +227,7 @@ describe.skipIf(!hasDb)('curriculum versioning', () => {
     expect(projectionB?.curriculum['id']).toBe(draftB.data['id']);
   });
 
-  it('route layer enforces stub bearer for writes', async () => {
+  it('route layer enforces superadmin authentication for writes', async () => {
     const tenant = await makeTenant(db, 'http');
     const app = await buildApp({ logger: false, curriculumDb: db });
     await app.ready();
@@ -246,7 +248,7 @@ describe.skipIf(!hasDb)('curriculum versioning', () => {
       const allowed = await app.inject({
         method: 'POST',
         url: '/v1/curriculum/curricula',
-        headers: { authorization: `Bearer ${STUB_BEARER}` },
+        headers: { authorization: `Bearer ${adminSession.token()}` },
         payload: {
           tenantId: tenant.id,
           slug: `curr-http-ok-${Date.now()}`,

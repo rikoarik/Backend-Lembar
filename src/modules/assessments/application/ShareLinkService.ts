@@ -23,6 +23,7 @@ const DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 export interface CreateShareLinkInput {
   workspaceId: string;
   assessmentId: string;
+  assessmentVersionId?: string;
   /** TTL in seconds. Defaults to 7 days. */
   ttlSeconds?: number;
   requestId: string;
@@ -56,6 +57,7 @@ export class ShareLinkService {
       id: this.id(),
       workspaceId: input.workspaceId,
       assessmentId: input.assessmentId,
+      ...(input.assessmentVersionId ? { assessmentVersionId: input.assessmentVersionId } : {}),
       token: this.generateToken(),
       expiresAt,
       revokedAt: null,
@@ -74,11 +76,20 @@ export class ShareLinkService {
     const link = await this.options.store.findByToken(token);
 
     if (!link) {
-      throw new ApiError({ code: 'AUTH_REQUIRED', message: 'Share link not found or invalid.', requestId });
+      throw new ApiError({
+        code: 'AUTH_REQUIRED',
+        message: 'Share link not found or invalid.',
+        requestId,
+      });
     }
 
     if (link.revokedAt !== null) {
-      throw new ApiError({ code: 'RESOURCE_NOT_FOUND', message: 'Share link has been revoked.', requestId, status: 410 });
+      throw new ApiError({
+        code: 'RESOURCE_NOT_FOUND',
+        message: 'Share link has been revoked.',
+        requestId,
+        status: 410,
+      });
     }
 
     const now = this.clock();
@@ -95,20 +106,36 @@ export class ShareLinkService {
    * @throws ApiError RESOURCE_NOT_FOUND (404) if token not found
    * @throws ApiError PERMISSION_DENIED (403) if wrong workspace
    */
-  async revokeShareLink(token: string, requestingWorkspaceId: string, requestId: string): Promise<ShareLink> {
+  async revokeShareLink(
+    token: string,
+    requestingWorkspaceId: string,
+    requestId: string,
+  ): Promise<ShareLink> {
     const link = await this.options.store.findByToken(token);
 
     if (!link) {
-      throw new ApiError({ code: 'RESOURCE_NOT_FOUND', message: 'Share link not found.', requestId });
+      throw new ApiError({
+        code: 'RESOURCE_NOT_FOUND',
+        message: 'Share link not found.',
+        requestId,
+      });
     }
 
     if (link.workspaceId !== requestingWorkspaceId) {
-      throw new ApiError({ code: 'PERMISSION_DENIED', message: 'You do not own this share link.', requestId });
+      throw new ApiError({
+        code: 'PERMISSION_DENIED',
+        message: 'You do not own this share link.',
+        requestId,
+      });
     }
 
     const revoked = await this.options.store.revoke(token);
     if (!revoked) {
-      throw new ApiError({ code: 'RESOURCE_NOT_FOUND', message: 'Share link could not be revoked.', requestId });
+      throw new ApiError({
+        code: 'RESOURCE_NOT_FOUND',
+        message: 'Share link could not be revoked.',
+        requestId,
+      });
     }
 
     return revoked;

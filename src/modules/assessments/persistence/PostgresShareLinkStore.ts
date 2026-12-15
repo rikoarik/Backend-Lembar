@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { getPool, type Database } from '../../../infrastructure/database/db.js';
 import type { ShareLink, ShareLinkStore } from '../domain/ShareLink.js';
 
@@ -6,6 +5,7 @@ interface ShareLinkRow {
   id: string;
   workspace_id: string;
   assessment_id: string;
+  assessment_version_id: string | null;
   token: string;
   expires_at: string;
   revoked_at: string | null;
@@ -17,6 +17,7 @@ function rowToLink(row: ShareLinkRow): ShareLink {
     id: row.id,
     workspaceId: row.workspace_id,
     assessmentId: row.assessment_id,
+    ...(row.assessment_version_id ? { assessmentVersionId: row.assessment_version_id } : {}),
     token: row.token,
     expiresAt: row.expires_at,
     revokedAt: row.revoked_at,
@@ -31,11 +32,20 @@ export class PostgresShareLinkStore implements ShareLinkStore {
     const pool = getPool(this.db);
     if (!pool) throw new Error('Database not available');
     const { rows } = await pool.query<ShareLinkRow>(
-      `INSERT INTO share_links (id, workspace_id, assessment_id, token, expires_at, revoked_at, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
+      `INSERT INTO share_links (id, workspace_id, assessment_id, token, expires_at, revoked_at, created_at, assessment_version_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
        ON CONFLICT (id) DO UPDATE SET revoked_at = EXCLUDED.revoked_at
        RETURNING *`,
-      [link.id, link.workspaceId, link.assessmentId, link.token, link.expiresAt, link.revokedAt, link.createdAt],
+      [
+        link.id,
+        link.workspaceId,
+        link.assessmentId,
+        link.token,
+        link.expiresAt,
+        link.revokedAt,
+        link.createdAt,
+        link.assessmentVersionId ?? null,
+      ],
     );
     return rowToLink(rows[0]!);
   }

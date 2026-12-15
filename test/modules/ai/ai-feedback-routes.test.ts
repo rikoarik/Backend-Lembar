@@ -16,6 +16,7 @@ import { hashPassword } from '../../../src/modules/auth/infrastructure/password.
 const DATABASE_URL = process.env['DATABASE_URL'] ?? '';
 const JWT_SECRET = 'ai-feedback-route-test-secret';
 
+const workspaceId = randomUUID();
 describe.skipIf(!DATABASE_URL)('AI feedback routes', () => {
   let db: Database;
   let app: ReturnType<typeof Fastify>;
@@ -24,6 +25,10 @@ describe.skipIf(!DATABASE_URL)('AI feedback routes', () => {
 
   beforeAll(async () => {
     db = createDatabase({ connectionString: DATABASE_URL });
+    await getPool(db)!.query("INSERT INTO tenants(id,slug,name) VALUES ($1,$2,'QA')", [
+      workspaceId,
+      'qa-' + workspaceId,
+    ]);
     app = Fastify({ logger: false });
     await registerAiFeedbackRoutes(app, { db, jwtSecret: JWT_SECRET });
     await app.ready();
@@ -41,6 +46,7 @@ describe.skipIf(!DATABASE_URL)('AI feedback routes', () => {
         ids.map((i) => i.userId),
       ]);
     }
+    await getPool(db)!.query('DELETE FROM tenants WHERE id=$1', [workspaceId]);
     await closeDatabase(db);
   });
 
@@ -49,14 +55,15 @@ describe.skipIf(!DATABASE_URL)('AI feedback routes', () => {
     ids.push({ userId });
     const pool = getPool(db)!;
     await pool.query(
-      `INSERT INTO jwt_users (id, email, username, password_hash, name, roles)
-       VALUES ($1, $2, $3, $4, $5, ARRAY['teacher']::text[])`,
+      `INSERT INTO jwt_users (id, email, username, password_hash, name, roles, workspace_id)
+       VALUES ($1, $2, $3, $4, $5, ARRAY['teacher']::text[], $6)`,
       [
         userId,
         `${userId}@ai-feedback.test`,
         `teacher_${userId.slice(0, 8)}`,
         await hashPassword('Password1!'),
         'Teacher Test',
+        workspaceId,
       ],
     );
 
@@ -82,20 +89,21 @@ describe.skipIf(!DATABASE_URL)('AI feedback routes', () => {
     ids.push({ userId });
     const pool = getPool(db)!;
     await pool.query(
-      `INSERT INTO jwt_users (id, email, username, password_hash, name, roles)
-       VALUES ($1, $2, $3, $4, $5, ARRAY['teacher']::text[])`,
+      `INSERT INTO jwt_users (id, email, username, password_hash, name, roles, workspace_id)
+       VALUES ($1, $2, $3, $4, $5, ARRAY['teacher']::text[], $6)`,
       [
         userId,
         `${userId}@ai-feedback.test`,
         `teacher_${userId.slice(0, 8)}`,
         await hashPassword('Password1!'),
         'Teacher Test',
+        workspaceId,
       ],
     );
     await pool.query(
       `INSERT INTO ai_jobs_audit (id, workspace_id, actor_id, prompt_template_id, schema_version, provider_model_id, driver, outcome, request_token_estimate, response_token_count, tokens_in_estimate, prompt_fingerprint, prompt_byte_length, response_fingerprint, response_byte_length, latency_ms, job_id, created_at)
        VALUES ($1, $2, $3, $4, 1, 'mock-model', 'mock', 'succeeded', 1, 1, 1, 'p', 1, 'r', 1, 1, $5, now())`,
-      [randomUUID(), 'workspace-1', userId, 'question-generation-v1', jobId],
+      [randomUUID(), workspaceId, userId, 'question-generation-v1', jobId],
     );
 
     const res = await app.inject({
@@ -130,7 +138,7 @@ function signJwt(userId: string): string {
     {
       userId,
       email: `${userId}@ai-feedback.test`,
-      workspaceId: 'workspace-1',
+      workspaceId: workspaceId,
       roles: ['teacher'],
     },
     JWT_SECRET,
