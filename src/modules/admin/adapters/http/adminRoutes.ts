@@ -32,7 +32,10 @@ import { tenants } from '../../../../infrastructure/database/schema.js';
 import jwt from 'jsonwebtoken';
 import { mapWorkspacePlanSummary } from './accountPlanSummary.js';
 import { validateQualityReportUpdate } from '../../application/qualityReportWorkflow.js';
-import { TrialEligibilityError, type TrialService } from '../../../plans/application/TrialService.js';
+import {
+  TrialEligibilityError,
+  type TrialService,
+} from '../../../plans/application/TrialService.js';
 import { TrialConflictError } from '../../../plans/persistence/trialRepository.js';
 
 export function isSafeAnnouncementHref(value: string): boolean {
@@ -92,8 +95,9 @@ export async function registerAdminRoutes(
           workspace_id: string | null;
           password_hash: string | null;
           suspended_at: Date | null;
+          session_version: number;
         }>(
-          `SELECT id, email, name, username, roles, workspace_id, password_hash, suspended_at
+          `SELECT id, email, name, username, roles, workspace_id, password_hash, suspended_at, session_version
            FROM jwt_users WHERE email = $1 LIMIT 1`,
           [email],
         )
@@ -112,7 +116,13 @@ export async function registerAdminRoutes(
     }
 
     const token = generateJwt(
-      { userId: user.id, email: user.email, roles: user.roles as import('../../../auth/persistence/jwtUsersSchema.js').UserRole[], workspaceId: user.workspace_id },
+      {
+        userId: user.id,
+        email: user.email,
+        roles: user.roles as import('../../../auth/persistence/jwtUsersSchema.js').UserRole[],
+        workspaceId: user.workspace_id,
+        sv: Number(user.session_version) || 1,
+      },
       { secret: jwtSecret, expiryDays: parseInt(process.env.JWT_EXPIRY_DAYS || '7', 10) },
     );
     return reply.status(200).send({
@@ -233,7 +243,15 @@ export async function registerAdminRoutes(
               updated_at = now()
         WHERE id = 'global' AND revision = $7
         RETURNING enabled, label, message, cta_label, cta_href, revision, updated_at`,
-      [enabled, label, message, ctaLabel || null, ctaHref || null, request.jwtUser!.userId, revision],
+      [
+        enabled,
+        label,
+        message,
+        ctaLabel || null,
+        ctaHref || null,
+        request.jwtUser!.userId,
+        revision,
+      ],
     );
     const row = updated.rows[0];
     if (!row) {
@@ -262,18 +280,16 @@ export async function registerAdminRoutes(
   app.get('/v1/admin/dashboard', { preHandler: [auth, superadmin] }, async (request, reply) => {
     const pool = getPool(db);
     if (!pool)
-      return reply
-        .status(200)
-        .send({
-          data: {
-            users: 0,
-            schools: 0,
-            jobsActive: 0,
-            jobsFailed: 0,
-            qualityOpen: 0,
-            flagsEnabled: 0,
-          },
-        });
+      return reply.status(200).send({
+        data: {
+          users: 0,
+          schools: 0,
+          jobsActive: 0,
+          jobsFailed: 0,
+          qualityOpen: 0,
+          flagsEnabled: 0,
+        },
+      });
     const usersRes = await pool.query<{ count: string }>(
       'SELECT count(*)::text as count FROM jwt_users',
     );
@@ -477,9 +493,12 @@ export async function registerAdminRoutes(
           workspaceId: account.workspace_id,
           expiresAt: issued.expiresAt.toISOString(),
         });
-        return reply.header('cache-control', 'no-store').status(201).send({
-          data: { token: issued.token, expiresAt: issued.expiresAt.toISOString() },
-        });
+        return reply
+          .header('cache-control', 'no-store')
+          .status(201)
+          .send({
+            data: { token: issued.token, expiresAt: issued.expiresAt.toISOString() },
+          });
       } catch (error) {
         if (error instanceof TrialConflictError || error instanceof TrialEligibilityError) {
           const status = error.code === 'TRIAL_PROFILE_INCOMPLETE' ? 400 : 409;
@@ -659,6 +678,34 @@ export async function registerAdminRoutes(
   );
 
   // ── Plan Catalog ─────────────────────────────────────
+  const toAdminPlan = (row: {
+    key: string;
+    display_name: string;
+    price_amount: number;
+    currency: string;
+    billing_period: 'monthly' | null;
+    token_monthly_limit: number | string | null;
+    features: unknown;
+    active: boolean;
+    revision: number;
+    updated_at: Date;
+    updated_by: string | null;
+  }) => ({
+    key: row.key,
+    displayName: row.display_name,
+    priceAmount: Number(row.price_amount),
+    currency: row.currency,
+    billingPeriod: row.billing_period,
+    tokenMonthlyLimit: row.token_monthly_limit === null ? null : Number(row.token_monthly_limit),
+    features: Array.isArray(row.features)
+      ? row.features.filter((feature): feature is string => typeof feature === 'string')
+      : [],
+    active: row.active,
+    revision: row.revision,
+    updatedAt: row.updated_at.toISOString(),
+    updatedBy: row.updated_by,
+  });
+
   app.get('/v1/admin/plans', { preHandler: [auth, superadmin] }, async (_request, reply) => {
     const pool = getPool(db);
     if (!pool)
@@ -669,7 +716,7 @@ export async function registerAdminRoutes(
       `SELECT key,display_name,price_amount,currency,billing_period,token_monthly_limit,features,active,revision,updated_at,updated_by
        FROM plan_catalog ORDER BY CASE key WHEN 'free' THEN 0 ELSE 1 END`,
     );
-    return reply.status(200).send({ data: res.rows });
+    return reply.status(200).send({ data: res.rows.map(toAdminPlan) });
   });
 
   app.patch('/v1/admin/plans/:key', { preHandler: [auth, superadmin] }, async (request, reply) => {
@@ -706,11 +753,9 @@ export async function registerAdminRoutes(
       displayName !== undefined &&
       (typeof displayName !== 'string' || displayName.trim().length === 0)
     ) {
-      return reply
-        .status(400)
-        .send({
-          error: { code: 'VALIDATION_FAILED', message: 'displayName harus string tidak kosong.' },
-        });
+      return reply.status(400).send({
+        error: { code: 'VALIDATION_FAILED', message: 'displayName harus string tidak kosong.' },
+      });
     }
     if (
       priceAmount !== undefined &&
@@ -721,25 +766,21 @@ export async function registerAdminRoutes(
         .send({ error: { code: 'VALIDATION_FAILED', message: 'priceAmount harus integer >= 0.' } });
     }
     if (billingPeriod !== undefined && billingPeriod !== null && billingPeriod !== 'monthly') {
-      return reply
-        .status(400)
-        .send({
-          error: { code: 'VALIDATION_FAILED', message: 'billingPeriod harus monthly atau null.' },
-        });
+      return reply.status(400).send({
+        error: { code: 'VALIDATION_FAILED', message: 'billingPeriod harus monthly atau null.' },
+      });
     }
     if (
       tokenMonthlyLimit !== undefined &&
       tokenMonthlyLimit !== null &&
       (!Number.isInteger(tokenMonthlyLimit) || (tokenMonthlyLimit as number) < 0)
     ) {
-      return reply
-        .status(400)
-        .send({
-          error: {
-            code: 'VALIDATION_FAILED',
-            message: 'tokenMonthlyLimit harus integer >= 0 atau null.',
-          },
-        });
+      return reply.status(400).send({
+        error: {
+          code: 'VALIDATION_FAILED',
+          message: 'tokenMonthlyLimit harus integer >= 0 atau null.',
+        },
+      });
     }
     if (features !== undefined && !Array.isArray(features)) {
       return reply
@@ -756,24 +797,57 @@ export async function registerAdminRoutes(
     const ifMatch = request.headers['if-match'] as string | undefined;
     const expectedRevision = ifMatch && /^\d+$/.test(ifMatch) ? Number(ifMatch) : null;
     if (expectedRevision === null || expectedRevision < 1) {
-      return reply
-        .status(400)
-        .send({
-          error: {
-            code: 'VALIDATION_FAILED',
-            message: 'If-Match revision wajib berupa integer >= 1.',
-          },
-        });
+      return reply.status(400).send({
+        error: {
+          code: 'VALIDATION_FAILED',
+          message: 'If-Match revision wajib berupa integer >= 1.',
+        },
+      });
     }
 
-    const current = await pool.query<{ revision: number }>(
-      'SELECT revision FROM plan_catalog WHERE key=$1',
+    const current = await pool.query<{
+      revision: number;
+      display_name: string;
+      price_amount: number;
+      billing_period: string | null;
+      token_monthly_limit: number | null;
+      features: unknown;
+      active: boolean;
+    }>(
+      'SELECT revision, display_name, price_amount, billing_period, token_monthly_limit, features, active FROM plan_catalog WHERE key=$1',
       [key],
     );
     if (!current.rows[0])
       return reply
         .status(404)
         .send({ error: { code: 'RESOURCE_NOT_FOUND', message: 'Plan tidak ditemukan.' } });
+
+    if (active === true) {
+      const existing = current.rows[0];
+      const finalPrice = priceAmount ?? existing.price_amount;
+      const finalPeriod = billingPeriod ?? existing.billing_period;
+      const finalTokenLimit = tokenMonthlyLimit ?? existing.token_monthly_limit;
+      const finalFeatures = features ?? (Array.isArray(existing.features) ? existing.features : []);
+      const paid = key !== 'free';
+      if (
+        typeof finalTokenLimit !== 'number' ||
+        !Number.isInteger(finalTokenLimit) ||
+        finalTokenLimit <= 0 ||
+        !Array.isArray(finalFeatures) ||
+        finalFeatures.length === 0 ||
+        (paid &&
+          (typeof finalPrice !== 'number' || finalPrice <= 0 || finalPeriod !== 'monthly')) ||
+        (!paid && (finalPrice !== 0 || finalPeriod !== null))
+      ) {
+        return reply.status(400).send({
+          error: {
+            code: 'PLAN_ACTIVATION_INCOMPLETE',
+            message:
+              'Sebelum mengaktifkan paket: isi kuota token dan minimal satu fitur. Paket berbayar juga wajib harga > Rp0 dan periode bulanan; Free wajib harga Rp0 tanpa periode.',
+          },
+        });
+      }
+    }
 
     const sets: string[] = [];
     const vals: unknown[] = [];
@@ -826,7 +900,7 @@ export async function registerAdminRoutes(
     }
     const actor = request.jwtUser!;
     await auditLog(actor.userId, 'plan_catalog.update', 'plan_catalog', key, { ...body });
-    return reply.status(200).send({ data: res.rows[0] });
+    return reply.status(200).send({ data: toAdminPlan(res.rows[0]) });
   });
 
   app.post(
@@ -1153,11 +1227,9 @@ export async function registerAdminRoutes(
       // Cegah hapus diri sendiri
       const actingUser = request.jwtUser!;
       if (actingUser.userId === id) {
-        return reply
-          .status(400)
-          .send({
-            error: { code: 'VALIDATION_FAILED', message: 'Tidak bisa menghapus akun sendiri' },
-          });
+        return reply.status(400).send({
+          error: { code: 'VALIDATION_FAILED', message: 'Tidak bisa menghapus akun sendiri' },
+        });
       }
 
       const res = await pool.query('SELECT email, name, roles FROM jwt_users WHERE id = $1', [id]);
@@ -1567,13 +1639,22 @@ export async function registerAdminRoutes(
     { preHandler: [auth, superadmin] },
     async (request, reply) => {
       const { id } = request.params as { id: string };
-      const body = request.body as { status?: unknown; expectedStatus?: unknown; notes?: unknown } | null;
+      const body = request.body as {
+        status?: unknown;
+        expectedStatus?: unknown;
+        notes?: unknown;
+      } | null;
       const validation = validateQualityReportUpdate(body ?? {});
       if (validation.ok === false) {
-        return reply.status(400).send({ error: { code: validation.code, message: validation.message } });
+        return reply
+          .status(400)
+          .send({ error: { code: validation.code, message: validation.message } });
       }
       const pool = getPool(db);
-      if (!pool) return reply.status(500).send({ error: { code: 'INTERNAL_ERROR', message: 'Database not available' } });
+      if (!pool)
+        return reply
+          .status(500)
+          .send({ error: { code: 'INTERNAL_ERROR', message: 'Database not available' } });
       const { status, expectedStatus, notes } = validation.update;
       const result = status
         ? await pool.query(
@@ -1587,14 +1668,41 @@ export async function registerAdminRoutes(
             [notes, id],
           );
       if (!result.rows[0]) {
-        const existing = await pool.query('SELECT id FROM admin_quality_reports WHERE id = $1', [id]);
-        if (!existing.rows[0]) return reply.status(404).send({ error: { code: 'RESOURCE_NOT_FOUND', message: 'Report not found' } });
-        return reply.status(409).send({ error: { code: 'QUALITY_REPORT_CONFLICT', message: 'Status report sudah berubah. Muat ulang report sebelum melanjutkan.' } });
+        const existing = await pool.query('SELECT id FROM admin_quality_reports WHERE id = $1', [
+          id,
+        ]);
+        if (!existing.rows[0])
+          return reply
+            .status(404)
+            .send({ error: { code: 'RESOURCE_NOT_FOUND', message: 'Report not found' } });
+        return reply
+          .status(409)
+          .send({
+            error: {
+              code: 'QUALITY_REPORT_CONFLICT',
+              message: 'Status report sudah berubah. Muat ulang report sebelum melanjutkan.',
+            },
+          });
       }
-      const row = result.rows[0] as { id: string; status: string; notes: string; updated_at: string };
+      const row = result.rows[0] as {
+        id: string;
+        status: string;
+        notes: string;
+        updated_at: string;
+      };
       const user = request.jwtUser!;
-      await auditLog(user.userId, status ? 'quality.transition' : 'quality.notes.update', 'report', id, { fromStatus: expectedStatus, toStatus: status, notesUpdated: notes !== undefined });
-      return reply.status(200).send({ data: { id: row.id, status: row.status, notes: row.notes, updatedAt: row.updated_at } });
+      await auditLog(
+        user.userId,
+        status ? 'quality.transition' : 'quality.notes.update',
+        'report',
+        id,
+        { fromStatus: expectedStatus, toStatus: status, notesUpdated: notes !== undefined },
+      );
+      return reply
+        .status(200)
+        .send({
+          data: { id: row.id, status: row.status, notes: row.notes, updatedAt: row.updated_at },
+        });
     },
   );
 
@@ -1920,11 +2028,9 @@ export async function registerAdminRoutes(
       renewsAt?: string;
     } | null;
     if (!body?.tenantId || !body?.schoolName)
-      return reply
-        .status(400)
-        .send({
-          error: { code: 'VALIDATION_FAILED', message: 'tenantId and schoolName required' },
-        });
+      return reply.status(400).send({
+        error: { code: 'VALIDATION_FAILED', message: 'tenantId and schoolName required' },
+      });
     const user = request.jwtUser!;
     const pool = getPool(db);
     if (!pool)
@@ -1936,11 +2042,9 @@ export async function registerAdminRoutes(
       body.tenantId,
     ]);
     if (existing.rows[0])
-      return reply
-        .status(409)
-        .send({
-          error: { code: 'CONFLICT', message: 'Billing record already exists for this tenant' },
-        });
+      return reply.status(409).send({
+        error: { code: 'CONFLICT', message: 'Billing record already exists for this tenant' },
+      });
 
     const res = await pool.query(
       `INSERT INTO admin_billing (tenant_id, school_name, plan, seats, state, renews_at)
@@ -1958,16 +2062,19 @@ export async function registerAdminRoutes(
       tenantId: body.tenantId,
       plan: body.plan,
     });
-    return reply
-      .status(201)
-      .send({
-        data: { id: (res.rows[0] as any).id, tenantId: body.tenantId, schoolName: body.schoolName },
-      });
+    return reply.status(201).send({
+      data: { id: (res.rows[0] as any).id, tenantId: body.tenantId, schoolName: body.schoolName },
+    });
   });
 
   app.patch('/v1/admin/billing/:id', { preHandler: [auth, superadmin] }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const body = request.body as { state?: string; plan?: string; seats?: number; renewsAt?: string | null } | null;
+    const body = request.body as {
+      state?: string;
+      plan?: string;
+      seats?: number;
+      renewsAt?: string | null;
+    } | null;
     const updates: Record<string, unknown> = { updatedAt: new Date() };
     if (body?.state) updates.state = body.state;
     if (body?.plan) updates.plan = body.plan;
@@ -1975,7 +2082,11 @@ export async function registerAdminRoutes(
     if (body?.renewsAt !== undefined) {
       const renewsAt = body.renewsAt ? new Date(body.renewsAt) : null;
       if (body.renewsAt && Number.isNaN(renewsAt?.getTime())) {
-        return reply.status(400).send({ error: { code: 'VALIDATION_FAILED', message: 'Tanggal perpanjangan tidak valid' } });
+        return reply
+          .status(400)
+          .send({
+            error: { code: 'VALIDATION_FAILED', message: 'Tanggal perpanjangan tidak valid' },
+          });
       }
       updates.renewsAt = renewsAt;
     }
@@ -1992,13 +2103,15 @@ export async function registerAdminRoutes(
 
     const user = request.jwtUser!;
     await auditLog(user.userId, 'billing.update', 'billing', id, body ?? {});
-    return reply.status(200).send({ data: {
-      id: updated.id,
-      state: updated.state,
-      plan: updated.plan,
-      seats: updated.seats,
-      renewsAt: updated.renewsAt ? updated.renewsAt.toISOString().slice(0, 10) : '',
-    } });
+    return reply.status(200).send({
+      data: {
+        id: updated.id,
+        state: updated.state,
+        plan: updated.plan,
+        seats: updated.seats,
+        renewsAt: updated.renewsAt ? updated.renewsAt.toISOString().slice(0, 10) : '',
+      },
+    });
   });
 
   app.get('/v1/admin/billing/:id', { preHandler: [auth, superadmin] }, async (request, reply) => {
@@ -2250,7 +2363,9 @@ export async function registerAdminRoutes(
       if (!body?.plan || !['free', 'pro', 'plus'].includes(body.plan))
         return reply
           .status(400)
-          .send({ error: { code: 'VALIDATION_FAILED', message: "plan must be 'free', 'pro' or 'plus'" } });
+          .send({
+            error: { code: 'VALIDATION_FAILED', message: "plan must be 'free', 'pro' or 'plus'" },
+          });
 
       const user = request.jwtUser!;
       const result = await service.setEntitlement(user.userId, {
@@ -2296,11 +2411,9 @@ export async function registerAdminRoutes(
         [id],
       );
       if (existingRes.rows[0]) {
-        return reply
-          .status(409)
-          .send({
-            error: { code: 'CONFLICT', message: 'Delete already scheduled for this account' },
-          });
+        return reply.status(409).send({
+          error: { code: 'CONFLICT', message: 'Delete already scheduled for this account' },
+        });
       }
 
       const retentionDays = Number(body?.retentionDays ?? 30);

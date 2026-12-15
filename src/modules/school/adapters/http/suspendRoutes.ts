@@ -53,14 +53,24 @@ export async function registerSuspendRoutes(
       const pool = getPool(db);
       if (!pool) {
         return reply.status(503).send({
-          error: { code: 'DB_UNAVAILABLE', message: 'Database tidak tersedia', requestId, retryable: true },
+          error: {
+            code: 'DB_UNAVAILABLE',
+            message: 'Database tidak tersedia',
+            requestId,
+            retryable: true,
+          },
         });
       }
 
       // Prevent self-suspension
       if (memberId === actorId) {
         return reply.status(400).send({
-          error: { code: 'VALIDATION_FAILED', message: 'Tidak dapat menangguhkan akun Anda sendiri', requestId, retryable: false },
+          error: {
+            code: 'VALIDATION_FAILED',
+            message: 'Tidak dapat menangguhkan akun Anda sendiri',
+            requestId,
+            retryable: false,
+          },
         });
       }
 
@@ -79,7 +89,12 @@ export async function registerSuspendRoutes(
         );
         if (Number(adminCount.rows[0]?.count ?? 0) <= 1) {
           return reply.status(409).send({
-            error: { code: 'STATE_CONFLICT', message: 'Admin sekolah terakhir tidak dapat ditangguhkan', requestId, retryable: false },
+            error: {
+              code: 'STATE_CONFLICT',
+              message: 'Admin sekolah terakhir tidak dapat ditangguhkan',
+              requestId,
+              retryable: false,
+            },
           });
         }
       }
@@ -102,7 +117,12 @@ export async function registerSuspendRoutes(
         );
         if (check.rows.length === 0) {
           return reply.status(404).send({
-            error: { code: 'NOT_FOUND', message: `Member ${memberId} tidak ditemukan di workspace ini`, requestId, retryable: false },
+            error: {
+              code: 'NOT_FOUND',
+              message: `Member ${memberId} tidak ditemukan di workspace ini`,
+              requestId,
+              retryable: false,
+            },
           });
         }
         // Already suspended — idempotent OK
@@ -134,7 +154,12 @@ export async function registerSuspendRoutes(
       const pool = getPool(db);
       if (!pool) {
         return reply.status(503).send({
-          error: { code: 'DB_UNAVAILABLE', message: 'Database tidak tersedia', requestId, retryable: true },
+          error: {
+            code: 'DB_UNAVAILABLE',
+            message: 'Database tidak tersedia',
+            requestId,
+            retryable: true,
+          },
         });
       }
 
@@ -155,7 +180,12 @@ export async function registerSuspendRoutes(
         );
         if (check.rows.length === 0) {
           return reply.status(404).send({
-            error: { code: 'NOT_FOUND', message: `Member ${memberId} tidak ditemukan di workspace ini`, requestId, retryable: false },
+            error: {
+              code: 'NOT_FOUND',
+              message: `Member ${memberId} tidak ditemukan di workspace ini`,
+              requestId,
+              retryable: false,
+            },
           });
         }
         // Already active — idempotent OK

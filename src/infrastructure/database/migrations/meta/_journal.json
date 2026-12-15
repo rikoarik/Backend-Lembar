@@ -78,6 +78,27 @@
       "when": 1786400000000,
       "tag": "0031_jobs_dead_letter_retry",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1790702000000,
+      "tag": "0042_source_upload_audit_nullable_upload_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1790725000000,
+      "tag": "0043_marketing_page_seed",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1790725000002,
+      "tag": "0045_jwt_users_session_version",
+      "breakpoints": true
     }
   ]
 }

@@ -19,7 +19,10 @@ import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 
 import type { SchoolService } from '../../application/SchoolService.js';
 import type { SchoolMember } from '../../domain/types.js';
-import { createJwtAuthMiddleware, requireRole } from '../../../../common/middleware/jwtMultiRoleAuth.js';
+import {
+  createJwtAuthMiddleware,
+  requireRole,
+} from '../../../../common/middleware/jwtMultiRoleAuth.js';
 import { throwApiError } from '../../../../common/errors/apiError.js';
 import { getPool, type Database } from '../../../../infrastructure/database/db.js';
 
@@ -64,7 +67,12 @@ export async function registerMemberRoutes(
       const workspaceId = user.workspaceId!;
       const tenantId = workspaceId;
 
-      const { q, role, page: pageStr, limit: limitStr } = request.query as {
+      const {
+        q,
+        role,
+        page: pageStr,
+        limit: limitStr,
+      } = request.query as {
         q?: string;
         role?: string;
         page?: string;
@@ -82,9 +90,10 @@ export async function registerMemberRoutes(
 
       if (q && q.trim()) {
         const needle = q.trim().toLowerCase();
-        filtered = filtered.filter((m) =>
-          m.email.toLowerCase().includes(needle)
-          || ((m as SchoolMember & { name?: string }).name?.toLowerCase().includes(needle) ?? false),
+        filtered = filtered.filter(
+          (m) =>
+            m.email.toLowerCase().includes(needle) ||
+            ((m as SchoolMember & { name?: string }).name?.toLowerCase().includes(needle) ?? false),
         );
       }
 
@@ -148,14 +157,14 @@ export async function registerMemberRoutes(
 
       // 2. Enrich from DB (name, lastActiveAt, stats) — graceful fallback when DB unavailable
       let name: string | null = null;
-      let lastActiveAt: string | null = null;
+      const lastActiveAt: string | null = null;
       let assessmentCount = 0;
       let quotaUsed = 0;
 
       const pool = db ? getPool(db) : undefined;
       if (pool) {
         try {
-          // name + lastActiveAt from jwt_users
+          // jwt_users does not expose a last activity timestamp.
           const userRow = await pool.query<{ name: string | null }>(
             `SELECT name FROM jwt_users WHERE id = $1::uuid LIMIT 1`,
             [memberId],
@@ -215,52 +224,65 @@ export async function registerMemberRoutes(
    * Body:    { email, role }
    * Returns: { data: SchoolInvitationResult }
    */
-  app.post('/v1/school/members/invite', { preHandler: [auth, adminOnly] }, async (request: FastifyRequest, reply: FastifyReply) => {
-    const requestId = getRequestId(request);
-    const user = request.jwtUser!;
-    const tenantId = user.workspaceId!;
-    const createdByUserId = user.userId;
-    const workspaceId = user.workspaceId;
-    const body = request.body as Record<string, unknown> | null | undefined;
+  app.post(
+    '/v1/school/members/invite',
+    { preHandler: [auth, adminOnly] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const requestId = getRequestId(request);
+      const user = request.jwtUser!;
+      const tenantId = user.workspaceId!;
+      const createdByUserId = user.userId;
+      const workspaceId = user.workspaceId;
+      const body = request.body as Record<string, unknown> | null | undefined;
 
+      if (!workspaceId) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_FAILED',
+            message: 'Missing workspaceId query parameter',
+            requestId,
+            retryable: false,
+          },
+        });
+      }
 
-    if (!workspaceId) {
-      return reply.status(400).send({
-        error: { code: 'VALIDATION_FAILED', message: 'Missing workspaceId query parameter', requestId, retryable: false },
+      const email = body?.['email'] as string | undefined;
+      const role = body?.['role'] as string | undefined;
+
+      if (!email || !role) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_FAILED',
+            message: 'Missing required fields: email, role',
+            requestId,
+            retryable: false,
+          },
+        });
+      }
+
+      const allowedRoles: SchoolMember['role'][] = ['teacher', 'school_admin'];
+      if (!allowedRoles.includes(role as SchoolMember['role'])) {
+        return reply.status(400).send({
+          error: {
+            code: 'VALIDATION_FAILED',
+            message: `Invalid role. Allowed values: ${allowedRoles.join(', ')}`,
+            requestId,
+            retryable: false,
+          },
+        });
+      }
+
+      const result = await service.createInvitation({
+        workspaceId,
+        email,
+        role: role as SchoolMember['role'],
+        createdByUserId,
+        tenantId,
       });
-    }
 
-    const email = body?.['email'] as string | undefined;
-    const role = body?.['role'] as string | undefined;
-
-    if (!email || !role) {
-      return reply.status(400).send({
-        error: { code: 'VALIDATION_FAILED', message: 'Missing required fields: email, role', requestId, retryable: false },
-      });
-    }
-
-    const allowedRoles: SchoolMember['role'][] = ['teacher', 'school_admin'];
-    if (!allowedRoles.includes(role as SchoolMember['role'])) {
-      return reply.status(400).send({
-        error: {
-          code: 'VALIDATION_FAILED',
-          message: `Invalid role. Allowed values: ${allowedRoles.join(', ')}`,
-          requestId,
-          retryable: false,
-        },
-      });
-    }
-
-    const result = await service.createInvitation({
-      workspaceId,
-      email,
-      role: role as SchoolMember['role'],
-      createdByUserId,
-      tenantId,
-    });
-
-    return reply.status(201).send({ data: result });
-  });
+      return reply.status(201).send({ data: result });
+    },
+  );
 
   // ── PATCH /v1/school/members/:id/role ──────────────────────────────────────
   /**
@@ -285,7 +307,12 @@ export async function registerMemberRoutes(
 
       if (!role) {
         return reply.status(400).send({
-          error: { code: 'VALIDATION_FAILED', message: 'Missing required field: role', requestId, retryable: false },
+          error: {
+            code: 'VALIDATION_FAILED',
+            message: 'Missing required field: role',
+            requestId,
+            retryable: false,
+          },
         });
       }
 
@@ -303,18 +330,37 @@ export async function registerMemberRoutes(
 
       const members = await service.listMembers(tenantId, workspaceId);
       const target = members.find((member) => member.id === memberId);
-      if (target?.role === 'school_admin' && role !== 'school_admin'
-        && members.filter((member) => member.role === 'school_admin' && member.state === 'active').length <= 1) {
+      if (
+        target?.role === 'school_admin' &&
+        role !== 'school_admin' &&
+        members.filter((member) => member.role === 'school_admin' && member.state === 'active')
+          .length <= 1
+      ) {
         return reply.status(409).send({
-          error: { code: 'STATE_CONFLICT', message: 'Admin sekolah terakhir tidak dapat diturunkan perannya', requestId, retryable: false },
+          error: {
+            code: 'STATE_CONFLICT',
+            message: 'Admin sekolah terakhir tidak dapat diturunkan perannya',
+            requestId,
+            retryable: false,
+          },
         });
       }
 
-      const updated = await service.updateMemberRole(tenantId, workspaceId, memberId, role as SchoolMember['role']);
+      const updated = await service.updateMemberRole(
+        tenantId,
+        workspaceId,
+        memberId,
+        role as SchoolMember['role'],
+      );
 
       if (!updated) {
         return reply.status(404).send({
-          error: { code: 'NOT_FOUND', message: `Member ${memberId} not found in workspace`, requestId, retryable: false },
+          error: {
+            code: 'NOT_FOUND',
+            message: `Member ${memberId} not found in workspace`,
+            requestId,
+            retryable: false,
+          },
         });
       }
 
@@ -342,16 +388,29 @@ export async function registerMemberRoutes(
 
       if (memberId === user.userId) {
         return reply.status(400).send({
-          error: { code: 'VALIDATION_FAILED', message: 'Tidak dapat menghapus akun Anda sendiri', requestId, retryable: false },
+          error: {
+            code: 'VALIDATION_FAILED',
+            message: 'Tidak dapat menghapus akun Anda sendiri',
+            requestId,
+            retryable: false,
+          },
         });
       }
 
       const members = await service.listMembers(tenantId, workspaceId);
       const target = members.find((member) => member.id === memberId);
-      if (target?.role === 'school_admin'
-        && members.filter((member) => member.role === 'school_admin' && member.state === 'active').length <= 1) {
+      if (
+        target?.role === 'school_admin' &&
+        members.filter((member) => member.role === 'school_admin' && member.state === 'active')
+          .length <= 1
+      ) {
         return reply.status(409).send({
-          error: { code: 'STATE_CONFLICT', message: 'Admin sekolah terakhir tidak dapat dihapus', requestId, retryable: false },
+          error: {
+            code: 'STATE_CONFLICT',
+            message: 'Admin sekolah terakhir tidak dapat dihapus',
+            requestId,
+            retryable: false,
+          },
         });
       }
 
@@ -359,7 +418,12 @@ export async function registerMemberRoutes(
 
       if (!removed) {
         return reply.status(404).send({
-          error: { code: 'NOT_FOUND', message: `Member ${memberId} not found in workspace`, requestId, retryable: false },
+          error: {
+            code: 'NOT_FOUND',
+            message: `Member ${memberId} not found in workspace`,
+            requestId,
+            retryable: false,
+          },
         });
       }
 

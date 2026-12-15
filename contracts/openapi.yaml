@@ -374,6 +374,225 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/logout:
+    post:
+      summary: Revoke every JWT issued for the caller (BUG-21)
+      description: >
+        Increments `jwt_users.session_version`, which invalidates every token
+        minted before this call. Idempotent; a missing or already-revoked
+        bearer token still answers 200 so a best-effort client logout stays
+        quiet. The `sv` claim is the mechanism — a stateless JWT cannot be
+        un-signed, so revocation is version-based.
+      tags: [Identity]
+      operationId: logout
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Logged out (also returned when the token was already gone)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      loggedOut: { type: boolean }
+  /v1/auth/recovery/request:
+    post:
+      summary: Request a password recovery link (BUG-18)
+      description: >
+        Always answers 202 with the same neutral message whether or not the
+        address is registered, so the response cannot be used to enumerate
+        accounts. Writes a pending token to `password_resets`.
+      tags: [Identity]
+      operationId: requestRecovery
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, format: email }
+                identifier: { type: string, description: Alias for `email` }
+      responses:
+        "202":
+          description: Neutral acknowledgement
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+        "429":
+          description: Too many requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/recovery/complete:
+    post:
+      summary: Finish recovery with the emailed token
+      description: >
+        Applies the new password through the same `password_resets` store as
+        `/v1/auth/reset-password`; the two are interchangeable.
+      tags: [Identity]
+      operationId: completeRecovery
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, newPassword]
+              properties:
+                token: { type: string }
+                newPassword: { type: string, format: password }
+      responses:
+        "200":
+          description: Password replaced
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      reset: { type: boolean }
+                      userId: { type: string, format: uuid }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /v1/auth/workspace/switch:
+    post:
+      summary: Switch the caller to another workspace (BUG-22)
+      description: >
+        Persists the active workspace and returns a fresh JWT carrying it.
+        Refuses a workspace the caller is not an active member of.
+      tags: [Identity]
+      operationId: switchWorkspace
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspaceId]
+              properties:
+                workspaceId: { type: string }
+      responses:
+        "200":
+          description: New session token and the active workspace
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      activeWorkspaceId: { type: string, format: uuid }
+                      token: { type: string }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Caller is not a member of that workspace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/invitations/preview:
+    get:
+      summary: Read an invitation before accepting it
+      description: >
+        Public — an invitee has no JWT yet. Never returns the invited email or
+        the raw token, only whether the token is usable.
+      tags: [Identity]
+      operationId: previewInvitation
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Token state (pending / expired / revoked / invalid)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      status: { type: string, enum: [pending, expired, revoked, invalid] }
+                      workspaceId: { type: string, format: uuid }
+                      workspaceName: { type: string }
+                      schoolName: { type: string }
+                      role: { type: string }
+                      expiresAt: { type: string, format: date-time }
+        "429":
+          description: Too many requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/invitations/consume:
+    post:
+      summary: Accept an invitation and set the account password
+      description: >
+        Official accept contract for the activation page. Public on purpose:
+        `POST /v1/invitations/accept` requires a JWT that a brand-new invitee
+        cannot have. One-time — the invitation flips to `accepted` inside the
+        same transaction. Send `dryRun: true` to get the preview payload
+        instead of consuming the token.
+      tags: [Identity]
+      operationId: consumeInvitation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+                password: { type: string, format: password }
+                dryRun: { type: boolean }
+      responses:
+        "200":
+          description: Invitation accepted and session token issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      userId: { type: string, format: uuid }
+                      workspaceId: { type: string, format: uuid }
+                      token: { type: string }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          description: Token unknown or already used
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "410":
+          description: Token exists but has expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/me:
     get:
       summary: Read the current account and workspace options
@@ -529,7 +748,7 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: "#/components/schemas/CatalogOption"
+                      $ref: "#/components/schemas/CatalogMaterialOption"
         "400":
           $ref: "#/components/responses/ValidationError"
   /v1/sources/upload-intents:
@@ -561,6 +780,18 @@ paths:
                 $ref: "#/components/schemas/UploadIntentResponse"
         "400":
           $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          description: Declared sizeBytes exceeds SOURCE_UPLOAD_MAX_BYTES
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415":
+          description: Content type is not application/pdf
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /v1/sources/{sourceId}:
     get:
       summary: Read source processing state
@@ -576,6 +807,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SourceResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
   /v1/uploads/sources/intake:
@@ -610,6 +843,19 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "413":
+          description: Payload exceeds SOURCE_UPLOAD_MAX_BYTES
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415":
+          description: >-
+            Unsupported media type, or the body does not carry the PDF signature
+            (`%PDF-`). The `content-type` header is client-controlled, so the
+            payload itself is checked.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /v1/uploads/sources/{id}:
     get:
       summary: Read source upload metadata (redacted)
@@ -653,6 +899,64 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /v1/uploads/sources/{id}/content:
+    put:
+      summary: Store the bytes for a reserved upload intent
+      description: >
+        Write target returned as `uploadUrl` by `POST /v1/sources/upload-intents`.
+        Validates content type, size, and PDF magic/trailer before the upload row
+        moves to `verified`, then enqueues the `source_ingestion` job.
+      tags: [Sources]
+      operationId: storeSourceUploadContent
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Bytes stored and upload verified
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [uploadId, status, byteSize, contentType, maxBytes]
+                    properties:
+                      uploadId: { type: string, format: uuid }
+                      status: { type: string, enum: [verified] }
+                      byteSize: { type: integer, minimum: 0 }
+                      contentType: { type: string, const: application/pdf }
+                      maxBytes: { type: integer, minimum: 0 }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          description: Payload exceeds SOURCE_UPLOAD_MAX_BYTES
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415":
+          description: Content type is not application/pdf, or the body is not a PDF
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /v1/uploads/sources/{id}/verify:
     post:
       summary: Verify PDF magic bytes and size
@@ -686,6 +990,13 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "415":
+          description: >-
+            The stored object is not a PDF (missing the `%PDF-` header or the
+            `%%EOF` trailer). The upload is moved to `rejected`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /v1/uploads/sources/{id}/access:
     post:
       summary: Get signed download intent
@@ -859,7 +1170,12 @@ paths:
         - $ref: "#/components/parameters/AssessmentId"
       responses:
         "200":
-          description: Assessment detail (assessment + latest version + blueprint items)
+          description: >-
+            Assessment detail (assessment + latest version + blueprint items).
+            The version carries the immutable config snapshot, which includes
+            `configSnapshot.reviewMode` (`quick` | `detail`) for assessments
+            created after BUG-21; versions created before the field existed omit
+            it and readers must treat absence as `quick`.
           content:
             application/json:
               schema:
@@ -3158,6 +3474,23 @@ components:
         id: { type: string }
         label: { type: string }
         status: { type: string, enum: [active, archived, unavailable] }
+    CatalogMaterialOption:
+      type: object
+      required: [id, label, status]
+      additionalProperties: true
+      description: >
+        A material offered for generation. `outcomeId` is the curriculum outcome
+        (CP) the material belongs to: tenant DB materials carry the uuid of
+        `materials.outcome_id`, official catalog materials carry the derived
+        `<subjectId>-cp` id. Consumers read it before falling back to deriving
+        the outcome from the material id shape.
+      properties:
+        id: { type: string }
+        label: { type: string }
+        status: { type: string, enum: [active, archived, unavailable] }
+        outcomeId:
+          type: [string, 'null']
+          description: Owning curriculum outcome id, or null when unknown.
     CatalogCurriculumVersion:
       type: object
       required: [id, curriculumVersionId, curriculumId, label, version, status]
@@ -3211,6 +3544,14 @@ components:
         sourceUploadIds:
           type: array
           items: { type: string }
+        reviewMode:
+          type: string
+          enum: [quick, detail]
+          default: quick
+          description: >-
+            Teacher's review depth. Persisted in the version config snapshot and
+            returned by GET /v1/workspaces/{workspaceId}/assessments/{assessmentId}
+            as `version.configSnapshot.reviewMode`. Omitted/unknown values default to `quick`.
         blueprintItems:
           type: array
           minItems: 1
@@ -3454,6 +3795,7 @@ components:
             progressCurrent: { type: [integer, "null"] }
             progressTotal: { type: [integer, "null"] }
             failureCode: { type: [string, "null"] }
+            failureMessage: { type: [string, "null"] }
             createdAt: { type: string, format: date-time }
             updatedAt: { type: string, format: date-time }
     MarketingCta:

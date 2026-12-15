@@ -7,20 +7,13 @@
  */
 import { getPool, type Database } from '../../../infrastructure/database/db.js';
 
-import type {
-  SchoolWorkspace,
-  SchoolMember,
-} from '../domain/types.js';
+import type { SchoolWorkspace, SchoolMember } from '../domain/types.js';
 import type { SchoolWorkspaceStore, SchoolInvitationStore } from '../application/SchoolService.js';
 
 export class PostgresSchoolWorkspaceStore implements SchoolWorkspaceStore {
   constructor(private readonly db: Database) {}
 
-  async createWorkspace(
-    tenantId: string,
-    name: string,
-    level: string,
-  ): Promise<SchoolWorkspace> {
+  async createWorkspace(tenantId: string, name: string, level: string): Promise<SchoolWorkspace> {
     const pool = getPool(this.db);
     if (!pool) throw new Error('Database not available');
 
@@ -143,11 +136,7 @@ export class PostgresSchoolWorkspaceStore implements SchoolWorkspaceStore {
     };
   }
 
-  async removeMember(
-    _tenantId: string,
-    workspaceId: string,
-    memberId: string,
-  ): Promise<boolean> {
+  async removeMember(_tenantId: string, workspaceId: string, memberId: string): Promise<boolean> {
     const pool = getPool(this.db);
     if (!pool) return false;
 
@@ -269,7 +258,15 @@ export class PostgresSchoolInvitationStore implements SchoolInvitationStore {
       `INSERT INTO jwt_users (id, email, username, name, password_hash, workspace_id, roles, created_at, updated_at)
        VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, ARRAY[$7]::text[], now(), now())
        ON CONFLICT (email) DO NOTHING`,
-      [id, email, `invite_${id.replace(/-/g, '').slice(0, 16)}`, email.split('@')[0] || 'Pengguna', passwordHash, workspaceId, role],
+      [
+        id,
+        email,
+        `invite_${id.replace(/-/g, '').slice(0, 16)}`,
+        email.split('@')[0] || 'Pengguna',
+        passwordHash,
+        workspaceId,
+        role,
+      ],
     );
     return { id, email };
   }
@@ -283,10 +280,9 @@ export class PostgresSchoolInvitationStore implements SchoolInvitationStore {
       id: string;
       email: string;
       password_hash: string;
-    }>(
-      `SELECT id, email, password_hash FROM jwt_users WHERE lower(email) = lower($1) LIMIT 1`,
-      [email],
-    );
+    }>(`SELECT id, email, password_hash FROM jwt_users WHERE lower(email) = lower($1) LIMIT 1`, [
+      email,
+    ]);
     if (rows.length === 0) return null;
     const row = rows[0]!;
     return { id: row.id, email: row.email, passwordHash: row.password_hash };
