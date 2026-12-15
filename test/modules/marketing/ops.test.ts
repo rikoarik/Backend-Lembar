@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { seedAuthFixture } from '../../helpers/isolatedAuthFixture.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { buildApp } from '../../../src/bootstrap/app.js';
@@ -20,7 +22,7 @@ const hasDb = DATABASE_URL.length > 0;
 // Must match app.ts default: process.env.JWT_SECRET || 'dev-secret-change-in-production'
 const JWT_SECRET = process.env['JWT_SECRET'] ?? 'dev-secret-change-in-production';
 // Must be a valid UUID — updated_by column is uuid type
-const SUPERADMIN_ID = '00000000-0000-0000-0000-000000000001';
+const SUPERADMIN_ID = randomUUID();
 
 function makeAuth(): { authorization: string } {
   return {
@@ -43,6 +45,7 @@ describe.skipIf(!hasDb)('B6-06 marketing CMS authoring ops', () => {
 
   beforeAll(async () => {
     db = createDatabase({ connectionString: DATABASE_URL });
+    await seedAuthFixture(db, SUPERADMIN_ID, 'superadmin', null);
     // Schema already applied via drizzle-kit push
   });
 

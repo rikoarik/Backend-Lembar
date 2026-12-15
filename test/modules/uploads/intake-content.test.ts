@@ -10,13 +10,16 @@
  * This is the in-process equivalent of the live `curl` probe; the same matrix
  * was re-run against BE 127.0.0.1:4000 after the fix.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { seedUploadFixture } from '../../helpers/isolatedAuthFixture.js';
 
 import { buildApp } from '../../../src/bootstrap/app.js';
 import { generateJwt } from '../../../src/modules/auth/infrastructure/jwtMultiRole.js';
 
 const JWT_SECRET = 'dev-secret-change-in-production';
-const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111';
+const WORKSPACE_ID = randomUUID();
+const USER_ID = randomUUID();
 const INTAKE_URL = '/v1/uploads/sources/intake';
 
 type App = Awaited<ReturnType<typeof buildApp>>;
@@ -28,6 +31,10 @@ afterEach(async () => {
     const app = apps.pop();
     if (app) await app.close();
   }
+});
+
+beforeAll(async () => {
+  await seedUploadFixture(USER_ID, WORKSPACE_ID);
 });
 
 beforeEach(() => {
@@ -43,7 +50,7 @@ async function makeApp(): Promise<App> {
 
 function token(): string {
   return generateJwt(
-    { userId: 'user-bug22', email: 'u@test', roles: ['teacher'], workspaceId: WORKSPACE_ID },
+    { userId: USER_ID, email: 'u@test', roles: ['teacher'], workspaceId: WORKSPACE_ID },
     { secret: JWT_SECRET, expiryDays: 1 },
   );
 }

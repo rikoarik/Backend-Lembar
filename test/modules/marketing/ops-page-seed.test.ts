@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { seedAuthFixture } from '../../helpers/isolatedAuthFixture.js';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +23,7 @@ const hasDb = DATABASE_URL.length > 0;
 
 // Must match app.ts default: process.env.JWT_SECRET || 'dev-secret-change-in-production'
 const JWT_SECRET = process.env['JWT_SECRET'] ?? 'dev-secret-change-in-production';
-const SUPERADMIN_ID = '00000000-0000-0000-0000-000000000001';
+const SUPERADMIN_ID = randomUUID();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(here, '..', '..', '..');
@@ -59,6 +61,7 @@ describe.skipIf(!hasDb)('marketing page seed migration (0043)', () => {
 
   beforeAll(async () => {
     db = createDatabase({ connectionString: DATABASE_URL });
+    await seedAuthFixture(db, SUPERADMIN_ID, 'superadmin', null);
     seedSql = await readFile(seedMigration, 'utf8');
   });
 

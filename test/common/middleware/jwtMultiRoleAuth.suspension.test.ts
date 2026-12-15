@@ -10,7 +10,7 @@ import { createJwtAuthMiddleware } from '../../../src/common/middleware/jwtMulti
 
 describe('createJwtAuthMiddleware suspension check', () => {
   it('rejects suspended users when db returns a managed pool', async () => {
-    verifyJwt.mockReturnValue({ userId: 'u1', roles: ['subscriber'], workspaceId: 'w1' });
+    verifyJwt.mockReturnValue({ userId: 'u1', roles: ['subscriber'], workspaceId: 'w1', sv: 1 });
     getPool.mockReturnValue({
       query: vi.fn().mockResolvedValue({ rows: [{ suspended: true }] }),
     });
@@ -24,10 +24,18 @@ describe('createJwtAuthMiddleware suspension check', () => {
     await expect(middleware(req, {} as never)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
   });
 
+  it('rejects an active account with a revoked session', async () => {
+    verifyJwt.mockReturnValue({ userId: 'u1', roles: ['subscriber'], workspaceId: 'w1', sv: 1 });
+    getPool.mockReturnValue({ query: vi.fn().mockResolvedValue({ rows: [{ suspended: false, session_version: 2 }] }) });
+    const middleware = createJwtAuthMiddleware({ secret: 's', db: {} as never });
+    const req = { headers: { authorization: 'Bearer token' }, jwtUser: undefined } as never;
+    await expect(middleware(req, {} as never)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  });
+
   it('allows active users when db returns a managed pool', async () => {
-    verifyJwt.mockReturnValue({ userId: 'u1', roles: ['subscriber'], workspaceId: 'w1' });
+    verifyJwt.mockReturnValue({ userId: 'u1', roles: ['subscriber'], workspaceId: 'w1', sv: 1 });
     getPool.mockReturnValue({
-      query: vi.fn().mockResolvedValue({ rows: [{ suspended: false }] }),
+      query: vi.fn().mockResolvedValue({ rows: [{ suspended: false, session_version: 1, roles: ['subscriber'], workspace_id: 'w1' }] }),
     });
 
     const middleware = createJwtAuthMiddleware({

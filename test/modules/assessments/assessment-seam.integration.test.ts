@@ -465,11 +465,14 @@ describe.skipIf(!HAS_DB)('assessment seam — API and worker share one Postgres 
 
 describe('assessment seam — in-memory fallback without DATABASE_URL', () => {
   let savedDatabaseUrl: string | undefined;
+  let savedDatabaseRequired: string | undefined;
   const apps: Awaited<ReturnType<typeof buildApp>>[] = [];
 
   beforeEach(() => {
     savedDatabaseUrl = process.env['DATABASE_URL'];
+    savedDatabaseRequired = process.env['DATABASE_REQUIRED'];
     delete process.env['DATABASE_URL'];
+    process.env['DATABASE_REQUIRED'] = 'false';
     clearMockFixtures();
     registerDeterministicQuestionFixture();
   });
@@ -481,6 +484,8 @@ describe('assessment seam — in-memory fallback without DATABASE_URL', () => {
     }
     if (savedDatabaseUrl === undefined) delete process.env['DATABASE_URL'];
     else process.env['DATABASE_URL'] = savedDatabaseUrl;
+    if (savedDatabaseRequired === undefined) delete process.env['DATABASE_REQUIRED'];
+    else process.env['DATABASE_REQUIRED'] = savedDatabaseRequired;
     clearMockFixtures();
   });
 

@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { seedAuthFixture } from '../../helpers/isolatedAuthFixture.js';
+import { generateJwt } from '../../../src/modules/auth/infrastructure/jwtMultiRole.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -225,8 +228,14 @@ describe.skipIf(!hasDb)('curriculum versioning', () => {
     expect(projectionB?.curriculum['id']).toBe(draftB.data['id']);
   });
 
-  it('route layer enforces stub bearer for writes', async () => {
+  it('route layer requires a real superadmin JWT for writes', async () => {
     const tenant = await makeTenant(db, 'http');
+    const userId = randomUUID();
+    await seedAuthFixture(db, userId, 'superadmin', null);
+    const token = generateJwt(
+      { userId, email: userId + '@qa.example.invalid', roles: ['superadmin'], workspaceId: null },
+      { secret: process.env.JWT_SECRET ?? 'dev-secret-change-in-production', expiryDays: 1 },
+    );
     const app = await buildApp({ logger: false, curriculumDb: db });
     await app.ready();
     try {
@@ -246,7 +255,7 @@ describe.skipIf(!hasDb)('curriculum versioning', () => {
       const allowed = await app.inject({
         method: 'POST',
         url: '/v1/curriculum/curricula',
-        headers: { authorization: `Bearer ${STUB_BEARER}` },
+        headers: { authorization: `Bearer ${token}` },
         payload: {
           tenantId: tenant.id,
           slug: `curr-http-ok-${Date.now()}`,

@@ -9,14 +9,17 @@
  * the `maxBytes` it advertises, and the app error handler must translate
  * Fastify's own content-type-parser errors into the stable envelope.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { seedUploadFixture } from '../../helpers/isolatedAuthFixture.js';
 
 import { buildApp } from '../../../src/bootstrap/app.js';
 import { generateJwt } from '../../../src/modules/auth/infrastructure/jwtMultiRole.js';
 import { DEFAULT_SOURCE_UPLOAD_MAX_BYTES } from '../../../src/modules/uploads/policy/UploadPolicies.js';
 
 const JWT_SECRET = 'dev-secret-change-in-production';
-const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111';
+const WORKSPACE_ID = randomUUID();
+const USER_ID = randomUUID();
 const INTAKE_URL = '/v1/uploads/sources/intake';
 
 type App = Awaited<ReturnType<typeof buildApp>>;
@@ -33,6 +36,10 @@ afterEach(async () => {
   else process.env['SOURCE_UPLOAD_MAX_BYTES'] = previousMaxBytes;
 });
 
+beforeAll(async () => {
+  await seedUploadFixture(USER_ID, WORKSPACE_ID);
+});
+
 beforeEach(() => {
   delete process.env['SOURCE_UPLOAD_MAX_BYTES'];
 });
@@ -46,7 +53,7 @@ async function makeApp(): Promise<App> {
 
 function token(): string {
   return generateJwt(
-    { userId: 'user-body-limit', email: 'u@test', roles: ['teacher'], workspaceId: WORKSPACE_ID },
+    { userId: USER_ID, email: 'u@test', roles: ['teacher'], workspaceId: WORKSPACE_ID },
     { secret: JWT_SECRET, expiryDays: 1 },
   );
 }
