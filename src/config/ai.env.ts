@@ -14,7 +14,7 @@
  */
 import { ConfigError, type ConfigIssue } from './errors.js';
 
-export const AI_DRIVERS = ['mock', 'openai'] as const;
+export const AI_DRIVERS = ['mock', 'openai', 'hermes'] as const;
 export type AiDriver = (typeof AI_DRIVERS)[number];
 
 export const AI_PROVIDER_OUTCOMES = [
@@ -34,6 +34,23 @@ export interface AiEnv {
   baseUrl: string | null;
   apiKeyPresent: boolean;
   timeoutMs: number;
+  maxTokens: number;
+  imageEnabled: boolean;
+  imageApiKey: string | null;
+  imageBaseUrl: string;
+  imageModelId: string;
+  // Hermes fallback chain
+  hermesApiKey: string | null;
+  hermesBaseUrl: string;
+  openaiApiKey: string | null;
+  openaiBaseUrl: string;
+  openaiModelId: string;
+  /**
+   * Per-plan-tier model routing (plan → model). Values come from
+   * AI_MODEL_FREE / AI_MODEL_PRO / AI_MODEL_PLUS; `null` means "use the
+   * adapter's default modelId". Tier keys mirror plans/persistence/schema.ts.
+   */
+  tierModels: { free: string | null; pro: string | null; plus: string | null };
 }
 
 function readString(env: NodeJS.ProcessEnv, key: string): string | undefined {
@@ -46,6 +63,7 @@ function readString(env: NodeJS.ProcessEnv, key: string): string | undefined {
 function parseDriver(
   raw: string | undefined,
   apiKeyPresent: boolean,
+  hermesApiKeyPresent: boolean,
   issues: ConfigIssue[],
 ): AiDriver {
   const fallback: AiDriver = 'mock';
@@ -53,11 +71,11 @@ function parseDriver(
   if ((AI_DRIVERS as readonly string[]).includes(raw)) {
     const value = raw as AiDriver;
     if (value === 'openai' && !apiKeyPresent) {
-      // Live driver requires the secret; the spike is intentionally safe-by-default.
-      issues.push({
-        key: 'AI_DRIVER',
-        reason: 'openai requires a non-empty OPENAI_API_KEY env var',
-      });
+      issues.push({ key: 'AI_DRIVER', reason: 'openai requires a non-empty OPENAI_API_KEY env var' });
+      return fallback;
+    }
+    if (value === 'hermes' && !hermesApiKeyPresent) {
+      issues.push({ key: 'AI_DRIVER', reason: 'hermes requires a non-empty HERMES_API_KEY env var' });
       return fallback;
     }
     return value;
@@ -108,7 +126,12 @@ export function parseAiEnv(env: NodeJS.ProcessEnv = process.env): AiEnv {
     return Boolean(v && v.length > 0);
   })();
 
-  const driver = parseDriver(readString(env, 'AI_DRIVER'), apiKeyPresent, issues);
+  const hermesApiKeyPresent = (() => {
+    const v = readString(env, 'HERMES_API_KEY');
+    return Boolean(v && v.length > 0);
+  })();
+
+  const driver = parseDriver(readString(env, 'AI_DRIVER'), apiKeyPresent, hermesApiKeyPresent, issues);
 
   const modelId = readString(env, 'AI_MODEL_ID') ?? 'mock-fixture-v1';
   const schemaRepairMaxAttempts = parseBoundedInt(
@@ -127,7 +150,7 @@ export function parseAiEnv(env: NodeJS.ProcessEnv = process.env): AiEnv {
     issues,
     'AI_TOKEN_CHARS_FALLBACK',
   );
-  const baseUrl = parseBaseUrl(readString(env, 'AI_BASE_URL'));
+  const baseUrl = parseBaseUrl(readString(env, 'AI_BASE_URL')) ?? parseBaseUrl(readString(env, 'HERMES_BASE_URL'));
   const timeoutMs = parseBoundedInt(
     readString(env, 'AI_TIMEOUT_MS'),
     30_000,
@@ -136,6 +159,24 @@ export function parseAiEnv(env: NodeJS.ProcessEnv = process.env): AiEnv {
     issues,
     'AI_TIMEOUT_MS',
   );
+  const maxTokens = parseBoundedInt(
+    readString(env, 'AI_MAX_TOKENS'),
+    4_096,
+    1,
+    65_536,
+    issues,
+    'AI_MAX_TOKENS',
+  );
+
+  const imageEnabledRaw = readString(env, 'AI_IMAGE_ENABLED');
+  const imageEnabled = imageEnabledRaw === 'true' || imageEnabledRaw === '1';
+  if (imageEnabledRaw !== undefined && !['true', 'false', '1', '0'].includes(imageEnabledRaw)) {
+    issues.push({ key: 'AI_IMAGE_ENABLED', reason: 'must be true|false|1|0' });
+  }
+  const imageApiKey = readString(env, 'AI_IMAGE_API_KEY') ?? null;
+  const imageBaseUrl = readString(env, 'AI_IMAGE_BASE_URL') ?? 'https://api.x.ai/v1';
+  const imageModelId = readString(env, 'AI_IMAGE_MODEL_ID') ?? 'grok-imagine-image';
+  if (imageEnabled && !imageApiKey) issues.push({ key: 'AI_IMAGE_API_KEY', reason: 'required when AI_IMAGE_ENABLED=true' });
 
   if (issues.length > 0) throw new ConfigError(issues);
 
@@ -147,6 +188,21 @@ export function parseAiEnv(env: NodeJS.ProcessEnv = process.env): AiEnv {
     baseUrl,
     apiKeyPresent,
     timeoutMs,
+    maxTokens,
+    imageEnabled,
+    imageApiKey,
+    imageBaseUrl,
+    imageModelId,
+    hermesApiKey: readString(env, 'HERMES_API_KEY') ?? null,
+    hermesBaseUrl: readString(env, 'HERMES_BASE_URL') ?? 'https://api.nousresearch.com',
+    openaiApiKey: readString(env, 'OPENAI_API_KEY') ?? null,
+    openaiBaseUrl: readString(env, 'OPENAI_BASE_URL') ?? 'https://api.openai.com',
+    openaiModelId: readString(env, 'OPENAI_MODEL_ID') ?? 'gpt-4o-mini',
+    tierModels: {
+      free: readString(env, 'AI_MODEL_FREE') ?? null,
+      pro: readString(env, 'AI_MODEL_PRO') ?? null,
+      plus: readString(env, 'AI_MODEL_PLUS') ?? null,
+    },
   };
 }
 

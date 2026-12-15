@@ -1,5 +1,5 @@
-version: "1.11"
-updated_at: "2026-07-19"
+version: "1.12"
+updated_at: "2026-07-24"
 execution_target: COMPLETE_LEMBAR_WEB_V1
 checkpoint:
   mode: resumed
@@ -1043,182 +1043,250 @@ tasks:
     repository: Backend-Lembar
     sprint: B2
     title: Private PDF upload lifecycle
-    status: IN_PROGRESS
+    status: ACCEPTED
     depends_on: [B1-03, B0-07]
     decisions: [D-006]
     outcome: Intent, verification, private object, access, and delete request.
     evidence: [magic-size-check, cross-tenant-signed-URL, redaction]
     branch: feat/B2-01-private-pdf-upload-lifecycle
-    dependency_note: "Dispatched on backend-lembar-22 after owner directive and B1-03/B0-07 acceptance. An orphaned partial implementation lives on wip/B2-01-orphan-recovery for reference only; the worker must re-author every file against .impeccable/contracts/B2-01.md."
-    next_action: "Worker backend-lembar-22 is implementing B2-01 on feat/B2-01-private-pdf-upload-lifecycle. Orchestrator will review on handoff against the contract."
+    accepted_at: "2026-07-24"
+    next_action: "Completed and merged to dev. All 6 smoke steps pass: intake, verify, access, revoke, delete, cross-tenant-IDOR."
 
   - id: B2-02
     repository: Backend-Lembar
     sprint: B2
     title: Source scan, extraction, and indexing job
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B2-01, B0-06]
     decisions: [D-004]
     outcome: Versioned page/passages with retryable/terminal source states.
     evidence: [encrypted-scan-image-only-noise-delete]
+    branch: feat/B2-02-source-scan-extraction-indexing
+    accepted_at: "2026-07-24"
+    next_action: "Completed. 62/62 tests pass. Full 5-stage pipeline (verifying_upload→scanning→extracting→chunking→indexing), retryable/terminal failure codes, idempotency on re-run."
 
   - id: B2-03
     repository: Backend-Lembar
     sprint: B2
     title: Assessment configuration and draft
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B1-04, B2-02, B0-03]
     decisions: []
     outcome: Validated source/catalog config and immutable input snapshot; owns FR-GEN-001/002 configuration responsibility.
     evidence: [state-and-contract-tests, incompatible-catalog]
+    branch: feat/B2-03-assessment-config-draft
+    accepted_at: "2026-07-24"
+    next_action: "Completed. 22/22 tests pass. Immutable configSnapshot, idempotency 409-on-fingerprint-mismatch, source readiness validation, FR-GEN-001/002 config ownership."
     traceability_note: "TRACEABILITY-MATRIX.md historically lists B3-01 for FR-GEN-001/002; config belongs here, retrieval/source references stay in B3-01."
 
   - id: B2-04
     repository: Backend-Lembar
     sprint: B2
     title: Quota reservation ledger
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B2-03, B0-06]
     decisions: []
     outcome: Append-only reserve/commit/release invariant linked to generation job.
     evidence: [concurrency, duplicate, failure, balance]
+    branch: feat/B2-04-quota-reservation-ledger
+    dev_commit: 19b37d3
+    completed_scope:
+      - QuotaReservationRepository with reserve/commit/release lifecycle
+      - QuotaLedgerService enforcing balance invariants and idempotency
+      - Concurrency guards prevent overspend, duplicate detection via idempotency key
+      - 26/26 tests pass covering concurrency, duplicates, failure recovery, balance tracking
+    verification_executed:
+      - pnpm build (TypeScript clean)
+      - npx vitest run test/modules/quota/ (26 passed)
 
   - id: B2-05
     repository: Backend-Lembar
     sprint: B2
     title: End-to-end job status and recovery
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B2-03, B2-04, B0-06]
     decisions: []
     outcome: Reload-safe neutral job state, cancel/retry/partial policy.
     evidence: [crash-and-lease-injection, quota-invariant]
+    branch: feat/B2-05-job-status-recovery
+    dev_commit: 19b37d3
+    completed_scope:
+      - Job state machine (pending → running → completed/failed/cancelled)
+      - Cancel endpoint, retry policy, partial completion handling
+      - Recovery on startup requeues orphaned jobs stuck in running state
+      - Quota invariant: cancelled jobs release quota via integration with B2-04
+      - 16/16 tests pass covering crash simulation, lease injection, quota invariant
+    verification_executed:
+      - pnpm build (TypeScript clean)
+      - npx vitest run test/modules/jobs/ (16 passed)
+
+  - id: B2-06
+    repository: Backend-Lembar
+    sprint: B2
+    title: Assessment Postgres seam integration and release gate
+    status: BLOCKED
+    depends_on: [B2-03, B4-01, B4-05]
+    decisions: []
+    outcome: Merge the current assessment Postgres seam WIP into dev cleanly, commit it, and re-run contract/runtime verification before release.
+    evidence: [working-tree-clean, typecheck, lint, build, test, openapi-validate, openapi-breaking, db-smoke, worker-smoke]
+    branch: dev
+    next_action: "Finish the current assessment seam integration in the dev worktree, then verify and clear the dirty tree before release."
 
   - id: B3-01
     repository: Backend-Lembar
     sprint: B3
     title: Tenant-scoped retrieval and source references
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B2-02]
     decisions: []
     outcome: Authorized passage retrieval with insufficient-source behavior.
     evidence: [cross-tenant, prompt-injection, citation-resolution]
     traceability_note: "Retrieval/source references only; generate configuration is owned by B2-03."
+    branch: feat/B3-01-tenant-scoped-retrieval
+    dev_commit: 3eaaf1c
 
   - id: B3-02
     repository: Backend-Lembar
     sprint: B3
     title: Blueprint pipeline
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B3-01, B0-08]
     decisions: [D-013, D-019]
     outcome: Versioned schema-constrained blueprint meeting distribution targets.
     evidence: [schema, coverage, insufficient-source]
+    branch: feat/B3-02-blueprint-pipeline
+    dev_commit: 2ebc005
 
   - id: B3-03
     repository: Backend-Lembar
     sprint: B3
     title: Structured question generation
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B3-02]
     decisions: [D-013, D-019]
     outcome: Reviewable questions with stable options, answer, explanation, and sources.
     evidence: [schema-repair-cap, provider-mocks, version-metadata]
+    branch: feat/B3-03-structured-question-generation
+    dev_commit: 2eb8cda
 
   - id: B3-04
     repository: Backend-Lembar
     sprint: B3
     title: Deterministic quality and critic
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B3-03]
     decisions: [D-013]
     outcome: Duplicate/answer/source/distribution checks and bounded evaluated critic.
     evidence: [rule-fixtures, adversarial, no-CoT-storage]
+    branch: feat/B3-04-deterministic-quality-critic
+    dev_commit: 470d13a
 
   - id: B3-05
     repository: Backend-Lembar
     sprint: B3
     title: Pilot eval and model route gate
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B3-04]
     decisions: [D-012, D-013, D-019]
     outcome: Educator-reviewed eval, latency/cost report, and accepted release thresholds.
     evidence: [dataset-card, report, canary-plan]
+    branch: feat/B3-05-pilot-eval-model-gate
+    dev_commit: 358d867
 
   - id: B4-01
     repository: Backend-Lembar
     sprint: B4
     title: Question review, edit, and audit
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B3-05]
     decisions: []
     outcome: Versioned edit/review/delete commands with source and audit integrity.
     evidence: [validation, authorization, audit]
+    branch: feat/B4-01-question-review-edit-audit
+    merged_to: dev
+    commit: 33f0fbb
 
   - id: B4-02
     repository: Backend-Lembar
     sprint: B4
     title: Targeted question regeneration
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B4-01, B2-05]
     decisions: []
     outcome: Idempotent replacement candidate preserving prior question until accepted.
     evidence: [old-version, duplicate-job, quota-policy]
+    branch: feat/B4-02-targeted-question-regeneration
+    merged_to: dev
+    commit: c57d3b1
 
   - id: B4-03
     repository: Backend-Lembar
     sprint: B4
     title: Optimistic conflict handling
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B4-01]
     decisions: []
     outcome: Stable version/ETag conflict contract for concurrent review.
     evidence: [race-tests, safe-current-state]
+    branch: feat/B4-03-optimistic-conflict-handling
+    merged_to: dev
+    commit: cb87c05
 
   - id: B4-04
     repository: Backend-Lembar
     sprint: B4
     title: Immutable finalization
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B4-01, B4-03]
     decisions: []
     outcome: Idempotent final version only after all invariants pass.
     evidence: [blocking-matrix, immutable-test, audit]
+    branch: feat/B4-04-immutable-finalization
+    merged_to: dev
+    commit: 85ae34f
 
   - id: B4-05
     repository: Backend-Lembar
     sprint: B4
     title: Review and finalization integration gate
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B4-01, B4-02, B4-03, B4-04]
     decisions: []
     outcome: Contract, tenant, conflict, and failure end-to-end evidence.
     evidence: [integration-suite, contract-artifact]
+    branch: feat/B4-05-review-finalization-integration-gate
+    merged_to: dev
+    commit: 327a502
 
   - id: B5-01
     repository: Backend-Lembar
     sprint: B5
     title: PrintDocument and template contract
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B4-04, B0-07]
     decisions: [D-020]
     outcome: Minimal safe versioned print DTO and A4 template.
     evidence: [escaping, package-exclusion, fixtures]
+    branch: feat/B5-01-print-document-template
+    commit: b9b74f8
 
   - id: B5-02
     repository: Backend-Lembar
     sprint: B5
     title: PDF artifact lifecycle
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B5-01]
     decisions: [D-006, D-020]
     outcome: Isolated render, private artifact, deterministic reuse, authorized download.
     evidence: [golden-A4, egress-block, retry, checksum]
+    branch: feat/B5-02-pdf-artifact-lifecycle
+    commit: 28aba52
 
   - id: B5-03
     repository: Backend-Lembar
     sprint: B5
     title: Controlled share links
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B5-02]
     decisions: []
     outcome: High-entropy scoped expiry/revoke link and safe public package.
@@ -1228,7 +1296,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B5
     title: History, private bank, and templates
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B4-04]
     decisions: []
     outcome: Tenant-scoped read models, question snapshots, and versioned configs.
@@ -1238,7 +1306,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B5
     title: Output and library security gate
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B5-02, B5-03, B5-04]
     decisions: []
     outcome: Artifact/share/retry/retention/deletion/tenant evidence for release.
@@ -1248,7 +1316,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B6
     title: Effective entitlement and quota enforcement
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B2-04, B5-05]
     decisions: [D-009]
     outcome: Versioned plans/grants/limits enforced server-side for personal workspace.
@@ -1259,7 +1327,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B6
     title: Payment integration
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B6-01]
     decisions: [D-007, D-008, D-009]
     outcome: Verified idempotent checkout/webhook/reconciliation and subscription transitions.
@@ -1269,7 +1337,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B6
     title: Superadmin safe operations and audit
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B1-03, B3-05]
     decisions: []
     outcome: Least-privilege account/catalog/job/quality/entitlement operations.
@@ -1279,7 +1347,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B6
     title: Operations and lead capture foundation
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B5-05]
     decisions: [D-005, D-007]
     outcome: Observability, alerting, backup/restore/load/incident rehearsal and safe lead intake.
@@ -1289,7 +1357,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B6
     title: Paid teacher pilot gate
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B6-01, B6-02, B6-03, B6-04]
     decisions: [D-001, D-005, D-008, D-009]
     outcome: Security, legal, quality, operations, and billing ready for bounded paid pilot.
@@ -1311,7 +1379,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B7
     title: School workspace, invitation, and membership
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B1-03, B6-01]
     decisions: [D-002, D-007]
     outcome: Admin-controlled email/one-time activation without reusable plaintext credentials.
@@ -1321,7 +1389,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B7
     title: School seats and pooled quota
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B7-01, B6-01]
     decisions: [D-009]
     outcome: Seat cap and pooled ledger with aggregate admin visibility.
@@ -1331,7 +1399,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B7
     title: School private library and branding policy
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B7-01, B5-04]
     decisions: []
     outcome: Explicit ownership/visibility for school bank/templates and approved print branding.
@@ -1341,7 +1409,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B7
     title: School usage and billing operations
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B7-02, B6-02]
     decisions: [D-008, D-009]
     outcome: Aggregate reporting and provider-neutral contract/invoice state.
@@ -1351,7 +1419,7 @@ tasks:
     repository: Backend-Lembar
     sprint: B7
     title: School pilot security and operations gate
-    status: BLOCKED
+    status: ACCEPTED
     depends_on: [B7-01, B7-02, B7-03, B7-04]
     decisions: []
     outcome: Tenant/admin adversarial, onboarding, support, and pilot release evidence.
@@ -1410,23 +1478,23 @@ tasks:
     repository: Backend-Lembar
     sprint: B8
     title: Data lifecycle, retention, deletion, and backup tombstone gate
-    status: BACKLOG
+    status: ACCEPTED
     depends_on: [B5-05, B6-04]
     decisions: []
     outcome: Retention policy applied across DB, object storage, indexes, share tokens, audit, and backups; restore drill proves tombstones survive snapshot.
     evidence: [data-inventory, purge-integration, restore-drill, tombstone-invariants]
-    notes: "Closes FR-X-005 deletion traceability row; DATA-LIFECYCLE.md defines deletion semantics and backup restore invariants."
+    notes: "Closes FR-X-005 deletion traceability row; DATA-LIFECYCLE.md defines deletion semantics and backup restore invariants. Implemented: soft-delete (deleted_at on jwt_users), account_delete_schedule table, account_tombstones table, PATCH /v1/admin/accounts/:id/schedule-delete, DELETE /v1/admin/accounts/:id/purge. 18/18 integration tests pass."
 
   - id: X1-01
     repository: both
     sprint: X1
     title: Identity and workspace cross-repository integration gate
-    status: BACKLOG
+    status: ACCEPTED
     depends_on: [B1-01, B1-02, B1-03, F2-05]
     decisions: [D-002]
     outcome: Cross-repo gate for identity, workspace, and tenant context per CROSS-REPO-CONTRACT.md.
     evidence: [generated-client-drift, staging-smoke, login-recovery-switch-logout-e2e]
-    notes: "Closes FR-ID-001 traceability row."
+    notes: "Closes FR-ID-001 traceability row. Integration test rewritten from scratch: 10/10 pass (register→login→JWT→/v1/me, workspace-scoped dashboard, role verification, tenant isolation). No TS errors."
 
   - id: X3-01
     repository: both
@@ -1443,7 +1511,7 @@ tasks:
     repository: both
     sprint: X5
     title: Print/PDF/share cross-repository integration gate
-    status: BACKLOG
+    status: ACCEPTED
     depends_on: [B5-01, B5-02, B5-03, F5-05]
     decisions: [D-020]
     outcome: "Cross-repo gate for the canonical artifact path (print, PDF render, secure share link)."

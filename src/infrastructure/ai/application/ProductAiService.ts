@@ -42,6 +42,15 @@ export interface ProductAiServiceDeps {
    * `InMemoryAiAuditRecorder` for tests + smoke without DATABASE_URL.
    */
   audit: { record: (input: AiAuditInput) => Promise<void> } | InMemoryAiAuditRecorder;
+  tokenUsage?: {
+    recordTokenUsage(workspaceId: string, providerCallId: string, tokens: number, source: 'actual' | 'estimated'): Promise<void>;
+  } | undefined;
+  /**
+   * Optional per-workspace plan→model resolver (AI_MODEL_FREE/PRO/PLUS).
+   * When provided, its result is attached to every adapter call for that
+   * workspace as `modelOverride`. Errors are swallowed → no override.
+   */
+  resolveModelOverride?: ((workspaceId: string) => Promise<string | null>) | undefined;
   clock?: () => Date;
 }
 
@@ -112,6 +121,14 @@ export class ProductAiService {
       Math.max(1, Math.ceil(promptByteLength / this.deps.env.tokenEstimateFallbackChars));
 
     let repairAttempts = 0;
+    let modelOverride: string | null = null;
+    if (this.deps.resolveModelOverride) {
+      try {
+        modelOverride = await this.deps.resolveModelOverride(request.workspaceId);
+      } catch {
+        modelOverride = null;
+      }
+    }
 
     while (true) {
       const adapterInput: AiGenerateInput = {
@@ -124,6 +141,7 @@ export class ProductAiService {
         signals: request.signals ?? {},
         attemptNumber: repairAttempts + 1,
         maxSchemaRepairAttempts: this.deps.env.schemaRepairMaxAttempts,
+        ...(modelOverride ? { modelOverride } : {}),
       };
       let result: AiGenerateResult;
       try {
@@ -203,9 +221,11 @@ export class ProductAiService {
           });
           continue;
         }
-        const validation = this.validator.validate(schema, parsed);
+        const normalized = normalizeAliasFields(parsed);
+        const validation = this.validator.validate(schema, normalized);
         if (validation.ok) {
           const latencyMs = this.clock().getTime() - startedAt;
+          const responseTokenCount = this.countResponseTokens(normalized);
           await this.audit.record({
             workspaceId: request.workspaceId,
             actorId: request.actorId,
@@ -216,16 +236,36 @@ export class ProductAiService {
             outcome: 'succeeded',
             schemaRepairAttempts: repairAttempts,
             requestTokenEstimate,
-            responseTokenCount: this.countResponseTokens(parsed),
+            responseTokenCount,
+            promptTokensActual: outcome.promptTokensActual ?? null,
+            completionTokensActual: outcome.completionTokensActual ?? null,
             tokensInEstimate: requestTokenEstimate,
             promptFingerprint,
             promptByteLength,
-            responseFingerprint: fingerprint(JSON.stringify(parsed)),
+            responseFingerprint: fingerprint(JSON.stringify(normalized)),
             responseByteLength: Buffer.byteLength(outcome.responseText, 'utf8'),
             redactedError: null,
             latencyMs,
             ...(request.jobId ? { jobId: request.jobId } : {}),
           });
+          if (this.deps.tokenUsage) {
+            const hasActual =
+              outcome.promptTokensActual !== undefined &&
+              outcome.completionTokensActual !== undefined;
+            const totalTokens = hasActual
+              ? outcome.promptTokensActual! + outcome.completionTokensActual!
+              : requestTokenEstimate + responseTokenCount;
+            // Stable per logical provider call: retry-safe without collapsing every question in one job.
+            const callId =
+              outcome.providerRequestId ??
+              `${request.workspaceId}:${request.jobId ?? 'direct'}:${request.promptTemplateId}:${promptFingerprint}:${repairAttempts}`;
+            await this.deps.tokenUsage.recordTokenUsage(
+              request.workspaceId,
+              callId,
+              totalTokens,
+              hasActual ? 'actual' : 'estimated',
+            );
+          }
           return {
             status: 'succeeded',
             outcome: 'succeeded',
@@ -233,8 +273,8 @@ export class ProductAiService {
             providerModelId: outcome.providerModelId,
             schemaRepairAttempts: repairAttempts,
             requestTokenEstimate,
-            responseTokenCount: this.countResponseTokens(parsed),
-            validated: parsed as Record<string, unknown>,
+            responseTokenCount,
+            validated: normalized as Record<string, unknown>,
             latencyMs,
           };
         }
@@ -503,4 +543,80 @@ export class ProductAiService {
       return 0;
     }
   }
+}
+
+/**
+ * Map common Indonesian/alias field names returned by some models back to the
+ * canonical schema field names. ponytail: keep this list narrow; broaden only
+ * when a real adapter actually emits the new alias.
+ */
+export function normalizeAliasFields(value: unknown): unknown {
+  if (!value || typeof value !== 'object') return value;
+  const root = value as Record<string, unknown>;
+  const nested =
+    root.soal && typeof root.soal === 'object' && !Array.isArray(root.soal)
+      ? (root.soal as Record<string, unknown>)
+      : root.pertanyaan && typeof root.pertanyaan === 'object' && !Array.isArray(root.pertanyaan)
+        ? (root.pertanyaan as Record<string, unknown>)
+        : null;
+  const obj = { ...root, ...(nested ?? {}) };
+
+  const stem = firstString(obj, ['stem', 'soal', 'pertanyaan', 'question', 'question_text']);
+  if (stem) obj.stem = stem;
+
+  const rawOptions = obj.options ?? obj.pilihan ?? obj.choices ?? obj.answer_choices;
+  if (rawOptions && !Array.isArray(rawOptions) && typeof rawOptions === 'object') {
+    const keyed = rawOptions as Record<string, unknown>;
+    obj.options = Object.entries(keyed).map(([key, val]) => ({
+      key: String(key).toUpperCase(),
+      text: typeof val === 'string' ? val : String(val),
+    }));
+  } else if (Array.isArray(rawOptions)) {
+    obj.options = rawOptions.map((opt) => {
+      if (opt && typeof opt === 'object' && !Array.isArray(opt)) {
+        const o = opt as Record<string, unknown>;
+        return {
+          key: firstString(o, ['key', 'id', 'label']) ?? '',
+          text: firstString(o, ['text', 'label', 'value', 'content']) ?? '',
+        };
+      }
+      return opt;
+    });
+  }
+
+  const answer = firstString(obj, [
+    'answer',
+    'jawaban',
+    'jawaban_benar',
+    'kunci',
+    'answer_key',
+    'correct',
+  ]);
+  if (answer) obj.answer = answer;
+
+  const explanation = firstString(obj, [
+    'explanation',
+    'pembahasan',
+    'penjelasan',
+    'rationale',
+  ]);
+  if (explanation) obj.explanation = explanation;
+
+  if (!Array.isArray(obj.sourceIds) && Array.isArray(obj.sumber)) {
+    obj.sourceIds = (obj.sumber as unknown[]).map((s) => String(s));
+  }
+  if (!Array.isArray(obj.sourceIds)) obj.sourceIds = [];
+
+  return obj;
+}
+
+function firstString(
+  obj: Record<string, unknown>,
+  keys: readonly string[],
+): string | undefined {
+  for (const key of keys) {
+    const v = obj[key];
+    if (typeof v === 'string' && v.length > 0) return v;
+  }
+  return undefined;
 }

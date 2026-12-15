@@ -32,6 +32,14 @@ tags:
     description: Superadmin-only marketing authoring and publication.
   - name: Notifications
     description: Transactional notification templates, dispatch, and redacted audit log.
+  - name: AdminOps
+    description: Superadmin-only school, account, flag, billing, and quality-report management.
+  - name: AiPrompts
+    description: Superadmin AI prompt lifecycle — versions, eval cases, and performance metrics.
+  - name: History
+    description: Tenant-scoped assessment history and private question bank.
+  - name: Shares
+    description: Controlled share links for assessments.
 paths:
   /health:
     get:
@@ -48,6 +56,543 @@ paths:
                 $ref: "#/components/schemas/HealthResponse"
         "400":
           $ref: "#/components/responses/ValidationError"
+  /v1/me/plan:
+    get:
+      summary: Read the authenticated workspace plan and trial status
+      tags: [Identity]
+      operationId: getMyPlan
+      responses:
+        "200":
+          description: Effective plan, usage, and trial status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required:
+                      [workspaceId, plan, tokenUsedThisMonth, tokenMonthlyLimit, trial]
+                    properties:
+                      workspaceId: { type: string, format: uuid }
+                      plan: { type: string, enum: [free, pro, plus] }
+                      entitlementSource: { type: string, enum: [free, paid, trial] }
+                      tokenUsedThisMonth: { type: integer, minimum: 0 }
+                      tokenMonthlyLimit: { type: [integer, "null"], minimum: 0 }
+                      trial:
+                        type: object
+                        required:
+                          [eligible, claimed, activeOnThisDevice, startsAt, endsAt, remainingDays]
+                        properties:
+                          eligible: { type: boolean }
+                          claimed: { type: boolean }
+                          activeOnThisDevice: { type: boolean }
+                          startsAt: { type: [string, "null"], format: date-time }
+                          endsAt: { type: [string, "null"], format: date-time }
+                          remainingDays: { type: [integer, "null"], minimum: 0 }
+        "401":
+          description: Authentication required
+  /v1/me/plan/trial/claim-links:
+    post:
+      summary: Issue an authenticated, short-lived, one-time trial claim link token
+      tags: [Identity]
+      operationId: issueMyPlanTrialClaimLink
+      responses:
+        "201":
+          description: Claim link token issued
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [token, expiresAt]
+                    properties:
+                      token: { type: string, minLength: 32, maxLength: 512 }
+                      expiresAt: { type: string, format: date-time }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          description: Authentication required
+        "403":
+          description: Role is not eligible
+        "409":
+          description: Trial is unavailable or already claimed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/me/plan/trial/claim:
+    post:
+      summary: Consume a one-time link and claim the authenticated workspace's 60-day Pro trial
+      tags: [Identity]
+      operationId: claimMyPlanTrial
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [claimToken, deviceToken]
+              additionalProperties: false
+              properties:
+                claimToken: { type: string, minLength: 32, maxLength: 512 }
+                deviceToken: { type: string, minLength: 16, maxLength: 512 }
+      responses:
+        "201":
+          description: Trial claimed and link consumed
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          description: Authentication required
+        "403":
+          description: Role is not eligible
+        "409":
+          description: Claim link, eligibility, or uniqueness conflict
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/register:
+    post:
+      summary: Register a new user account
+      tags: [Identity]
+      operationId: registerUser
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, name]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                name: { type: string, minLength: 1 }
+      responses:
+        "201":
+          description: User registered successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokenResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "409":
+          description: Email already exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/google/url:
+    get:
+      summary: Get Google OAuth consent URL
+      tags: [Auth]
+      operationId: getGoogleOAuthUrl
+      responses:
+        "200":
+          description: Google OAuth URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, state]
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                    description: Google OAuth consent screen URL
+                  state:
+                    type: string
+                    description: CSRF state token
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /v1/auth/google/callback:
+    post:
+      summary: Google OAuth callback - exchange code for JWT
+      tags: [Auth]
+      operationId: googleOAuthCallback
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  description: Authorization code from Google
+                state:
+                  type: string
+                  description: CSRF state token
+      responses:
+        "200":
+          description: Authentication successful
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, user]
+                properties:
+                  token:
+                    type: string
+                    description: JWT token for subsequent requests
+                  user:
+                    type: object
+                    required: [id, email, roles]
+                    properties:
+                      id:
+                        type: string
+                        format: uuid
+                      email:
+                        type: string
+                        format: email
+                      name:
+                        type: string
+                      roles:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/UserRole"
+                      workspaceId:
+                        type: string
+                        format: uuid
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/auth/login:
+    post:
+      summary: Login with email, username, or phone and receive JWT token
+      tags: [Identity]
+      operationId: loginUser
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                identifier:
+                  type: string
+                  description: Email, username, or phone number
+                email:
+                  type: string
+                  description: Backward-compatible alias of identifier (email/username/phone)
+                password: { type: string }
+              anyOf:
+                - required: [identifier]
+                - required: [email]
+            examples:
+              email:
+                value:
+                  email: user@example.com
+                  password: "Test1234!@#A"
+              username:
+                value:
+                  identifier: subscriber03
+                  password: "Test1234!@#A"
+              phone:
+                value:
+                  identifier: "081233344455"
+                  password: "Test1234!@#A"
+      responses:
+        "200":
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthTokenResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/me:
+    get:
+      summary: Get current authenticated user info
+      tags: [Identity]
+      operationId: getCurrentUser
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Current user information
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserInfoResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/auth/me/roles:
+    patch:
+      summary: Update user roles (superadmin only)
+      tags: [Identity]
+      operationId: updateUserRoles
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [roles]
+              properties:
+                roles:
+                  type: array
+                  items: { type: string }
+                  description: New roles array
+      responses:
+        "200":
+          description: Roles updated successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserInfoResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Forbidden - superadmin role required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/logout:
+    post:
+      summary: Revoke every JWT issued for the caller (BUG-21)
+      description: >
+        Increments `jwt_users.session_version`, which invalidates every token
+        minted before this call. Idempotent; a missing or already-revoked
+        bearer token still answers 200 so a best-effort client logout stays
+        quiet. The `sv` claim is the mechanism — a stateless JWT cannot be
+        un-signed, so revocation is version-based.
+      tags: [Identity]
+      operationId: logout
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Logged out (also returned when the token was already gone)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      loggedOut: { type: boolean }
+  /v1/auth/recovery/request:
+    post:
+      summary: Request a password recovery link (BUG-18)
+      description: >
+        Always answers 202 with the same neutral message whether or not the
+        address is registered, so the response cannot be used to enumerate
+        accounts. Writes a pending token to `password_resets`.
+      tags: [Identity]
+      operationId: requestRecovery
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, format: email }
+                identifier: { type: string, description: Alias for `email` }
+      responses:
+        "202":
+          description: Neutral acknowledgement
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+        "429":
+          description: Too many requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/recovery/complete:
+    post:
+      summary: Finish recovery with the emailed token
+      description: >
+        Applies the new password through the same `password_resets` store as
+        `/v1/auth/reset-password`; the two are interchangeable.
+      tags: [Identity]
+      operationId: completeRecovery
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, newPassword]
+              properties:
+                token: { type: string }
+                newPassword: { type: string, format: password }
+      responses:
+        "200":
+          description: Password replaced
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      reset: { type: boolean }
+                      userId: { type: string, format: uuid }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+  /v1/auth/workspace/switch:
+    post:
+      summary: Switch the caller to another workspace (BUG-22)
+      description: >
+        Persists the active workspace and returns a fresh JWT carrying it.
+        Refuses a workspace the caller is not an active member of.
+      tags: [Identity]
+      operationId: switchWorkspace
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workspaceId]
+              properties:
+                workspaceId: { type: string }
+      responses:
+        "200":
+          description: New session token and the active workspace
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      activeWorkspaceId: { type: string, format: uuid }
+                      token: { type: string }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Caller is not a member of that workspace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/invitations/preview:
+    get:
+      summary: Read an invitation before accepting it
+      description: >
+        Public — an invitee has no JWT yet. Never returns the invited email or
+        the raw token, only whether the token is usable.
+      tags: [Identity]
+      operationId: previewInvitation
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Token state (pending / expired / revoked / invalid)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      status: { type: string, enum: [pending, expired, revoked, invalid] }
+                      workspaceId: { type: string, format: uuid }
+                      workspaceName: { type: string }
+                      schoolName: { type: string }
+                      role: { type: string }
+                      expiresAt: { type: string, format: date-time }
+        "429":
+          description: Too many requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/auth/invitations/consume:
+    post:
+      summary: Accept an invitation and set the account password
+      description: >
+        Official accept contract for the activation page. Public on purpose:
+        `POST /v1/invitations/accept` requires a JWT that a brand-new invitee
+        cannot have. One-time — the invitation flips to `accepted` inside the
+        same transaction. Send `dryRun: true` to get the preview payload
+        instead of consuming the token.
+      tags: [Identity]
+      operationId: consumeInvitation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+                password: { type: string, format: password }
+                dryRun: { type: boolean }
+      responses:
+        "200":
+          description: Invitation accepted and session token issued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      userId: { type: string, format: uuid }
+                      workspaceId: { type: string, format: uuid }
+                      token: { type: string }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          description: Token unknown or already used
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "410":
+          description: Token exists but has expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/me:
     get:
       summary: Read the current account and workspace options
@@ -76,6 +621,26 @@ paths:
                 $ref: "#/components/schemas/DashboardSummaryResponse"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /v1/catalog/curricula:
+    get:
+      summary: List active published curriculum versions
+      tags: [Catalog]
+      operationId: listCurricula
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      responses:
+        "200":
+          description: Active published curriculum versions for assessment creation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CatalogCurriculumVersion"
   /v1/catalog/grades:
     get:
       summary: List available grades
@@ -98,6 +663,30 @@ paths:
                       $ref: "#/components/schemas/CatalogOption"
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /v1/catalog/phases:
+    get:
+      summary: List official curriculum phases
+      tags: [Catalog]
+      operationId: listPhases
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - in: query
+          name: gradeId
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: Official phases, optionally filtered by grade
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CatalogOption"
   /v1/catalog/subjects:
     get:
       summary: List subjects for a grade and curriculum version
@@ -159,7 +748,7 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: "#/components/schemas/CatalogOption"
+                      $ref: "#/components/schemas/CatalogMaterialOption"
         "400":
           $ref: "#/components/responses/ValidationError"
   /v1/sources/upload-intents:
@@ -191,6 +780,18 @@ paths:
                 $ref: "#/components/schemas/UploadIntentResponse"
         "400":
           $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          description: Declared sizeBytes exceeds SOURCE_UPLOAD_MAX_BYTES
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415":
+          description: Content type is not application/pdf
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /v1/sources/{sourceId}:
     get:
       summary: Read source processing state
@@ -206,6 +807,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SourceResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
   /v1/uploads/sources/intake:
@@ -240,6 +843,19 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "413":
+          description: Payload exceeds SOURCE_UPLOAD_MAX_BYTES
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415":
+          description: >-
+            Unsupported media type, or the body does not carry the PDF signature
+            (`%PDF-`). The `content-type` header is client-controlled, so the
+            payload itself is checked.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /v1/uploads/sources/{id}:
     get:
       summary: Read source upload metadata (redacted)
@@ -283,6 +899,64 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /v1/uploads/sources/{id}/content:
+    put:
+      summary: Store the bytes for a reserved upload intent
+      description: >
+        Write target returned as `uploadUrl` by `POST /v1/sources/upload-intents`.
+        Validates content type, size, and PDF magic/trailer before the upload row
+        moves to `verified`, then enqueues the `source_ingestion` job.
+      tags: [Sources]
+      operationId: storeSourceUploadContent
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/pdf:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Bytes stored and upload verified
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [uploadId, status, byteSize, contentType, maxBytes]
+                    properties:
+                      uploadId: { type: string, format: uuid }
+                      status: { type: string, enum: [verified] }
+                      byteSize: { type: integer, minimum: 0 }
+                      contentType: { type: string, const: application/pdf }
+                      maxBytes: { type: integer, minimum: 0 }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          description: Payload exceeds SOURCE_UPLOAD_MAX_BYTES
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
+        "415":
+          description: Content type is not application/pdf, or the body is not a PDF
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /v1/uploads/sources/{id}/verify:
     post:
       summary: Verify PDF magic bytes and size
@@ -316,6 +990,13 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "415":
+          description: >-
+            The stored object is not a PDF (missing the `%PDF-` header or the
+            `%%EOF` trailer). The upload is moved to `rejected`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorResponse" }
   /v1/uploads/sources/{id}/access:
     post:
       summary: Get signed download intent
@@ -383,13 +1064,16 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
-  /v1/assessments:
+  /v1/workspaces/{workspaceId}/assessments:
     get:
       summary: List assessments in the active workspace
       tags: [Assessments]
       operationId: listAssessments
       parameters:
-        - $ref: "#/components/parameters/WorkspaceId"
+        - in: path
+          name: workspaceId
+          required: true
+          schema: { type: string, format: uuid }
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/Limit"
       responses:
@@ -398,7 +1082,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AssessmentPage"
+                type: object
+                required: [assessments, count]
+                properties:
+                  assessments:
+                    type: array
+                    items: { $ref: "#/components/schemas/AssessmentSummary" }
+                  count: { type: integer }
         "401":
           $ref: "#/components/responses/Unauthorized"
     post:
@@ -406,7 +1096,10 @@ paths:
       tags: [Assessments]
       operationId: createAssessment
       parameters:
-        - $ref: "#/components/parameters/WorkspaceId"
+        - in: path
+          name: workspaceId
+          required: true
+          schema: { type: string, format: uuid }
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/CsrfToken"
       requestBody:
@@ -415,6 +1108,18 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/CreateAssessmentRequest"
+            examples:
+              minimal:
+                value:
+                  title: Ulangan Harian Matematika
+                  curriculumVersionId: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                  gradeId: ""
+                  subjectId: ""
+                  sourceUploadIds: []
+                  blueprintItems:
+                    - sequence: 1
+                      questionType: multiple_choice
+                      difficulty: easy
       responses:
         "201":
           description: Draft and generation job created
@@ -422,93 +1127,133 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [data]
+                required: [assessment, version, blueprintItems, idempotent]
                 properties:
-                  data:
+                  assessment: { $ref: "#/components/schemas/AssessmentSummary" }
+                  version:
                     type: object
-                    required: [assessmentId, jobId, status]
-                    properties:
-                      assessmentId: { type: string }
-                      jobId: { type: string }
-                      status: { $ref: "#/components/schemas/JobStatus" }
+                    additionalProperties: true
+                  blueprintItems:
+                    type: array
+                    items: { $ref: "#/components/schemas/BlueprintSnapshotItem" }
+                  idempotent: { type: boolean }
+        "200":
+          description: Idempotent replay returned the existing draft
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [assessment, version, blueprintItems, idempotent]
+                properties:
+                  assessment: { $ref: "#/components/schemas/AssessmentSummary" }
+                  version:
+                    type: object
+                    additionalProperties: true
+                  blueprintItems:
+                    type: array
+                    items: { $ref: "#/components/schemas/BlueprintSnapshotItem" }
+                  idempotent: { type: boolean, enum: [true] }
         "400":
           $ref: "#/components/responses/ValidationError"
         "409":
           $ref: "#/components/responses/Conflict"
-  /v1/assessments/{assessmentId}:
+  /v1/workspaces/{workspaceId}/assessments/{assessmentId}:
     get:
       summary: Read an assessment
       tags: [Assessments]
       operationId: getAssessment
       parameters:
-        - $ref: "#/components/parameters/WorkspaceId"
+        - in: path
+          name: workspaceId
+          required: true
+          schema: { type: string, format: uuid }
         - $ref: "#/components/parameters/AssessmentId"
       responses:
         "200":
-          description: Assessment detail
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AssessmentResponse"
-        "404":
-          $ref: "#/components/responses/NotFound"
-  /v1/assessments/{assessmentId}/finalize:
-    post:
-      summary: Finalize the reviewed assessment version
-      tags: [Assessments]
-      operationId: finalizeAssessment
-      parameters:
-        - $ref: "#/components/parameters/WorkspaceId"
-        - $ref: "#/components/parameters/AssessmentId"
-        - $ref: "#/components/parameters/IdempotencyKey"
-        - $ref: "#/components/parameters/CsrfToken"
-      responses:
-        "200":
-          description: Final version created
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/AssessmentResponse"
-        "409":
-          $ref: "#/components/responses/Conflict"
-  /v1/assessments/{assessmentId}/exports:
-    post:
-      summary: Create an export job for a final assessment
-      tags: [Outputs]
-      operationId: createAssessmentExport
-      parameters:
-        - $ref: "#/components/parameters/WorkspaceId"
-        - $ref: "#/components/parameters/AssessmentId"
-        - $ref: "#/components/parameters/IdempotencyKey"
-        - $ref: "#/components/parameters/CsrfToken"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [format]
-              properties:
-                format: { type: string, enum: [pdf] }
-                includeAnswerKey: { type: boolean, default: true }
-                includeExplanation: { type: boolean, default: false }
-      responses:
-        "202":
-          description: Export job accepted
+          description: >-
+            Assessment detail (assessment + latest version + blueprint items).
+            The version carries the immutable config snapshot, which includes
+            `configSnapshot.reviewMode` (`quick` | `detail`) for assessments
+            created after BUG-21; versions created before the field existed omit
+            it and readers must treat absence as `quick`.
           content:
             application/json:
               schema:
                 type: object
-                required: [data]
-                properties:
-                  data:
-                    type: object
-                    required: [jobId, status]
-                    properties:
-                      jobId: { type: string }
-                      status: { $ref: "#/components/schemas/JobStatus" }
+                additionalProperties: true
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/workspaces/{workspaceId}/assessments/{assessmentId}/versions/{versionId}/blueprint:
+    post:
+      summary: Build or retrieve a validated blueprint for an assessment version
+      tags: [Assessments]
+      operationId: buildBlueprint
+      parameters:
+        - in: path
+          name: workspaceId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/AssessmentId"
+        - in: path
+          name: versionId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BuildBlueprintRequest"
+      responses:
+        "201":
+          description: Blueprint built and snapshot created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlueprintPipelineResponse"
+        "200":
+          description: Cached blueprint snapshot returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlueprintPipelineResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+    get:
+      summary: Retrieve the existing blueprint snapshot for an assessment version
+      tags: [Assessments]
+      operationId: getBlueprint
+      parameters:
+        - in: path
+          name: workspaceId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/AssessmentId"
+        - in: path
+          name: versionId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Blueprint snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [snapshot]
+                properties:
+                  snapshot:
+                    $ref: "#/components/schemas/BlueprintSnapshot"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/jobs/{jobId}:
     get:
       summary: Read asynchronous job state
@@ -520,6 +1265,41 @@ paths:
       responses:
         "200":
           description: Job state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      summary: Cancel a job
+      tags: [Jobs]
+      operationId: cancelJob
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: Job cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /v1/jobs/{jobId}/recover:
+    post:
+      summary: Recover a dead-lettered job
+      tags: [Jobs]
+      operationId: recoverJob
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          description: Job recovered
           content:
             application/json:
               schema:
@@ -1541,12 +2321,864 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/NotificationAuditResponse" }
+
+  # ── AdminOps ─────────────────────────────────────────────────────────────────
+
+  /v1/admin/schools:
+    get:
+      summary: List all schools (tenants)
+      tags: [AdminOps]
+      operationId: adminListSchools
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Paginated list of schools
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, createdAt]
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                        plan: { type: string, enum: [free, pro, plus] }
+                        createdAt: { type: string, format: date-time }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Create a new school (tenant)
+      tags: [AdminOps]
+      operationId: adminCreateSchool
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200 }
+                plan: { type: string, enum: [free, pro, plus], default: free }
+      responses:
+        "201":
+          description: School created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, name, createdAt]
+                    properties:
+                      id: { type: string, format: uuid }
+                      name: { type: string }
+                      plan: { type: string, enum: [free, pro, plus] }
+                      createdAt: { type: string, format: date-time }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/admin/accounts/{id}:
+    get:
+      summary: Get account detail by ID
+      tags: [AdminOps]
+      operationId: adminGetAccount
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Account detail
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, email, role, status, createdAt]
+                    properties:
+                      id: { type: string, format: uuid }
+                      email: { type: string, format: email }
+                      name: { type: string }
+                      username: { type: [string, "null"] }
+                      phone: { type: [string, "null"] }
+                      role: { type: string, enum: [superadmin, school_admin, teacher, subscriber] }
+                      status: { type: string, enum: [aktif, baru, ditangguhkan] }
+                      school: { type: string }
+                      workspaceId: { type: [string, "null"], format: uuid }
+                      createdAt: { type: string, format: date-time }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/admin/flags:
+    get:
+      summary: List all feature flags
+      tags: [AdminOps]
+      operationId: adminListFlags
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: List of feature flags
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, key, enabled]
+                      properties:
+                        id: { type: string, format: uuid }
+                        key: { type: string }
+                        enabled: { type: boolean }
+                        description: { type: [string, "null"] }
+                        updatedAt: { type: string, format: date-time }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Create a new feature flag
+      tags: [AdminOps]
+      operationId: adminCreateFlag
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key, enabled]
+              properties:
+                key: { type: string, minLength: 1, maxLength: 100 }
+                enabled: { type: boolean }
+                description: { type: string }
+      responses:
+        "201":
+          description: Flag created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, key, enabled]
+                    properties:
+                      id: { type: string, format: uuid }
+                      key: { type: string }
+                      enabled: { type: boolean }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/admin/billing/{id}:
+    get:
+      summary: Get billing record for a tenant
+      tags: [AdminOps]
+      operationId: adminGetBilling
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+          description: Tenant (workspace) ID
+      responses:
+        "200":
+          description: Billing record
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [tenantId, plan, state]
+                    properties:
+                      tenantId: { type: string }
+                      plan: { type: string, enum: [free, pro, plus] }
+                      state: { type: string, enum: [active, blocked, cancelled] }
+                      nextBillingAt: { type: [string, "null"], format: date-time }
+                      updatedAt: { type: string, format: date-time }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/admin/quality-reports/{id}:
+    get:
+      summary: Get a quality report by ID
+      tags: [AdminOps]
+      operationId: adminGetQualityReport
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Quality report detail
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, status, createdAt]
+                    properties:
+                      id: { type: string, format: uuid }
+                      assessmentId: { type: [string, "null"], format: uuid }
+                      status: { type: string, enum: [open, reviewed, dismissed] }
+                      reason: { type: string }
+                      reportedBy: { type: [string, "null"], format: uuid }
+                      reviewedBy: { type: [string, "null"], format: uuid }
+                      createdAt: { type: string, format: date-time }
+                      updatedAt: { type: string, format: date-time }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── AI Prompts ────────────────────────────────────────────────────────────────
+
+  /v1/admin/prompts:
+    get:
+      summary: List AI prompts with performance metrics
+      tags: [AiPrompts]
+      operationId: adminListPrompts
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: List of prompts with aggregated metrics
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AdminPromptSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      summary: Create a new AI prompt
+      tags: [AiPrompts]
+      operationId: adminCreatePrompt
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, slug]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200 }
+                slug: { type: string, minLength: 1, maxLength: 100 }
+                description: { type: string }
+                contextWindow: { type: integer, minimum: 1 }
+      responses:
+        "201":
+          description: Prompt created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminPromptSummary"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/admin/prompts/{id}:
+    get:
+      summary: Get AI prompt detail
+      tags: [AiPrompts]
+      operationId: adminGetPrompt
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Prompt detail
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminPromptSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      summary: Update AI prompt metadata
+      tags: [AiPrompts]
+      operationId: adminUpdatePrompt
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: string }
+                status: { type: string, enum: [draft, active, archived] }
+                contextWindow: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Prompt updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AdminPromptSummary"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/admin/prompts/{id}/versions:
+    get:
+      summary: List versions of an AI prompt
+      tags: [AiPrompts]
+      operationId: adminListPromptVersions
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Prompt versions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, version, status, createdAt]
+                      properties:
+                        id: { type: string, format: uuid }
+                        version: { type: integer, minimum: 1 }
+                        systemPrompt: { type: string }
+                        status: { type: string, enum: [draft, active, archived] }
+                        createdAt: { type: string, format: date-time }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      summary: Create a new version of an AI prompt
+      tags: [AiPrompts]
+      operationId: adminCreatePromptVersion
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [systemPrompt]
+              properties:
+                systemPrompt: { type: string, minLength: 1 }
+                notes: { type: string }
+      responses:
+        "201":
+          description: Version created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, version, status, createdAt]
+                    properties:
+                      id: { type: string, format: uuid }
+                      version: { type: integer }
+                      status: { type: string, enum: [draft, active, archived] }
+                      createdAt: { type: string, format: date-time }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/admin/prompts/{id}/eval:
+    get:
+      summary: List eval cases for a prompt
+      tags: [AiPrompts]
+      operationId: adminListPromptEvals
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Eval cases
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, input, expectedOutput]
+                      properties:
+                        id: { type: string, format: uuid }
+                        input: { type: string }
+                        expectedOutput: { type: string }
+                        createdAt: { type: string, format: date-time }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    post:
+      summary: Add an eval case to a prompt
+      tags: [AiPrompts]
+      operationId: adminCreatePromptEval
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [input, expectedOutput]
+              properties:
+                input: { type: string, minLength: 1 }
+                expectedOutput: { type: string, minLength: 1 }
+      responses:
+        "201":
+          description: Eval case created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id]
+                    properties:
+                      id: { type: string, format: uuid }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/admin/prompts/{id}/metrics:
+    get:
+      summary: Get performance metrics for a prompt
+      tags: [AiPrompts]
+      operationId: adminGetPromptMetrics
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Aggregated prompt performance metrics
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [totalRuns, successRate, avgLatencyMs, avgCostUsd]
+                    properties:
+                      totalRuns: { type: integer, minimum: 0 }
+                      successRate: { type: number, minimum: 0, maximum: 1 }
+                      avgLatencyMs: { type: [number, "null"], minimum: 0 }
+                      avgCostUsd: { type: [number, "null"], minimum: 0 }
+                      lastRunAt: { type: [string, "null"], format: date-time }
+                      feedback:
+                        type: object
+                        properties:
+                          totalRatings: { type: integer, minimum: 0 }
+                          avgRating: { type: number, minimum: 0, maximum: 5 }
+                          distribution:
+                            type: object
+                            properties:
+                              "1": { type: integer }
+                              "2": { type: integer }
+                              "3": { type: integer }
+                              "4": { type: integer }
+                              "5": { type: integer }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── History & Bank ────────────────────────────────────────────────────────────
+
+  /v1/history:
+    get:
+      summary: List assessment history (tenant-scoped, paginated)
+      tags: [History]
+      operationId: listHistory
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - in: query
+          name: cursor
+          required: false
+          schema: { type: string }
+          description: Last seen assessment ID for cursor pagination
+      responses:
+        "200":
+          description: Paginated assessment history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, title, createdAt]
+                      properties:
+                        id: { type: string, format: uuid }
+                        title: { type: string }
+                        status: { type: string }
+                        questionCount: { type: integer, minimum: 0 }
+                        createdAt: { type: string, format: date-time }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/history/{assessmentId}:
+    get:
+      summary: Get assessment history detail with question snapshots
+      tags: [History]
+      operationId: getHistoryDetail
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - in: path
+          name: assessmentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Assessment detail with question snapshots
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, title, questions, createdAt]
+                    properties:
+                      id: { type: string, format: uuid }
+                      title: { type: string }
+                      status: { type: string }
+                      questions:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, body]
+                          properties:
+                            id: { type: string, format: uuid }
+                            body: { type: string }
+                            type: { type: string }
+                      createdAt: { type: string, format: date-time }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/bank/questions:
+    get:
+      summary: List saved questions in private question bank (tenant-scoped)
+      tags: [History]
+      operationId: listBankQuestions
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - in: query
+          name: after
+          required: false
+          schema: { type: string }
+          description: Offset index cursor for pagination
+      responses:
+        "200":
+          description: Paginated question bank entries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, body]
+                      properties:
+                        id: { type: string, format: uuid }
+                        body: { type: string }
+                        type: { type: string }
+                        sourceAssessmentId: { type: [string, "null"], format: uuid }
+                        createdAt: { type: string, format: date-time }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ── Shares ────────────────────────────────────────────────────────────────────
+
+  /v1/shares:
+    post:
+      summary: Create a controlled share link for an assessment
+      tags: [Shares]
+      operationId: createShareLink
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assessmentId]
+              properties:
+                assessmentId: { type: string, format: uuid }
+                ttlSeconds:
+                  type: integer
+                  minimum: 60
+                  description: Link expiry in seconds (default 7 days)
+      responses:
+        "201":
+          description: Share link created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ShareLinkResponse"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/shares/{token}:
+    get:
+      summary: Resolve a share link (public)
+      tags: [Shares]
+      operationId: resolveShareLink
+      security: []
+      parameters:
+        - in: path
+          name: token
+          required: true
+          schema: { type: string }
+          description: High-entropy share token
+      responses:
+        "200":
+          description: Share link resolved — returns assessment payload
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "#/components/schemas/ShareLinkResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/shares/{token}/revoke:
+    delete:
+      summary: Revoke a share link (owner only)
+      tags: [Shares]
+      operationId: revokeShareLink
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - in: path
+          name: token
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Share link revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [id, token, revokedAt]
+                    properties:
+                      id: { type: string, format: uuid }
+                      token: { type: string }
+                      revokedAt: { type: string, format: date-time }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
 components:
   securitySchemes:
     sessionCookie:
       type: apiKey
       in: cookie
       name: __Host-lembar_session
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT token dengan format "Bearer <token>"
   parameters:
     WorkspaceId:
       in: header
@@ -1661,7 +3293,15 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
+    InternalServerError:
+      description: Internal server error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/InternalServerError" }
   schemas:
+    UserRole:
+      type: string
+      enum: [superadmin, school_admin, teacher, subscriber]
     HealthResponse:
       type: object
       required: [status, service, version, uptimeSeconds, timestamp]
@@ -1698,6 +3338,39 @@ components:
                 items: { type: string }
             requestId: { type: string }
             retryable: { type: boolean }
+    AuthTokenResponse:
+      type: object
+      required: [token, user]
+      properties:
+        token:
+          type: string
+          description: JWT token for authentication
+        user:
+          type: object
+          required: [id, email, name, roles]
+          properties:
+            id: { type: string, format: uuid }
+            email: { type: string, format: email }
+            name: { type: string }
+            roles:
+              type: array
+              items: { type: string }
+              description: User roles (e.g., ["subscriber"], ["teacher", "school_admin"])
+            workspaceId: { type: string, format: uuid, nullable: true }
+    UserInfoResponse:
+      type: object
+      required: [id, email, name, roles, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: string }
+        roles:
+          type: array
+          items: { type: string }
+          description: User roles array
+        workspaceId: { type: string, format: uuid, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
     WorkspaceSummary:
       type: object
       required: [id, type, name, role]
@@ -1796,10 +3469,38 @@ components:
     CatalogOption:
       type: object
       required: [id, label, status]
+      additionalProperties: true
       properties:
         id: { type: string }
         label: { type: string }
         status: { type: string, enum: [active, archived, unavailable] }
+    CatalogMaterialOption:
+      type: object
+      required: [id, label, status]
+      additionalProperties: true
+      description: >
+        A material offered for generation. `outcomeId` is the curriculum outcome
+        (CP) the material belongs to: tenant DB materials carry the uuid of
+        `materials.outcome_id`, official catalog materials carry the derived
+        `<subjectId>-cp` id. Consumers read it before falling back to deriving
+        the outcome from the material id shape.
+      properties:
+        id: { type: string }
+        label: { type: string }
+        status: { type: string, enum: [active, archived, unavailable] }
+        outcomeId:
+          type: [string, 'null']
+          description: Owning curriculum outcome id, or null when unknown.
+    CatalogCurriculumVersion:
+      type: object
+      required: [id, curriculumVersionId, curriculumId, label, version, status]
+      properties:
+        id: { type: string, format: uuid }
+        curriculumVersionId: { type: string, format: uuid }
+        curriculumId: { type: string, format: uuid }
+        label: { type: string }
+        version: { type: integer, minimum: 1 }
+        status: { type: string, enum: [active] }
     UploadIntentResponse:
       type: object
       required: [data]
@@ -1832,35 +3533,200 @@ components:
     CreateAssessmentRequest:
       type: object
       required:
-        - sourceMode
-        - gradeId
+        - title
         - curriculumVersionId
-        - subjectId
-        - materialIds
-        - assessmentType
-        - difficulty
-        - questionCount
-        - reviewMode
+        - blueprintItems
       properties:
-        sourceMode:
-          { type: string, enum: [catalog, own_pdf, catalog_and_own_pdf] }
-        sourceIds:
+        title: { type: string, minLength: 1 }
+        curriculumVersionId: { type: string }
+        gradeId: { type: string }
+        subjectId: { type: string }
+        sourceUploadIds:
           type: array
           items: { type: string }
-        gradeId: { type: string }
-        curriculumVersionId: { type: string }
-        subjectId: { type: string }
-        materialIds:
+        reviewMode:
+          type: string
+          enum: [quick, detail]
+          default: quick
+          description: >-
+            Teacher's review depth. Persisted in the version config snapshot and
+            returned by GET /v1/workspaces/{workspaceId}/assessments/{assessmentId}
+            as `version.configSnapshot.reviewMode`. Omitted/unknown values default to `quick`.
+        blueprintItems:
           type: array
           minItems: 1
+          items:
+            type: object
+            required: [sequence, questionType, difficulty]
+            properties:
+              sequence: { type: integer, minimum: 0 }
+              outcomeId: { type: [string, "null"] }
+              questionType:
+                type: string
+                enum: [multiple_choice, short_answer, essay, true_false]
+              difficulty:
+                type: string
+                enum: [easy, medium, hard]
+              cognitiveLevel: { type: [string, "null"] }
+              topicHint: { type: [string, "null"] }
+              sourceUploadId: { type: [string, "null"] }
+    BuildBlueprintRequest:
+      type: object
+      properties:
+        blueprintSchemaVersion:
+          type: string
+          default: "1.0.0"
+          description: Schema version to validate against
+        coverageTargets:
+          $ref: "#/components/schemas/CoverageTargets"
+    CoverageTargets:
+      type: object
+      properties:
+        minTotalItems:
+          type: integer
+          minimum: 1
+          default: 1
+        maxTotalItems:
+          type: integer
+          minimum: 1
+          default: 100
+        difficultyDistribution:
+          type: object
+          description: "Target fraction (0..1) per difficulty level"
+          additionalProperties:
+            type: number
+            minimum: 0
+            maximum: 1
+        questionTypeDistribution:
+          type: object
+          description: "Target fraction (0..1) per question type"
+          additionalProperties:
+            type: number
+            minimum: 0
+            maximum: 1
+        minSourceCoverage:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0.5
+          description: Minimum fraction of items that must have a sourceUploadId
+    BlueprintSnapshot:
+      type: object
+      required: [id, assessmentVersionId, workspaceId, blueprintSchemaVersion, items, coverageReport, sourceEvidence, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        assessmentVersionId: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        blueprintSchemaVersion: { type: string }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/BlueprintSnapshotItem" }
+        coverageReport: { $ref: "#/components/schemas/CoverageReport" }
+        sourceEvidence:
+          type: array
+          items: { $ref: "#/components/schemas/SourceEvidence" }
+        createdAt: { type: string, format: date-time }
+    BlueprintSnapshotItem:
+      type: object
+      required: [sequence, questionType, difficulty, citationIds]
+      properties:
+        sequence: { type: integer, minimum: 0 }
+        questionType: { type: string, enum: [multiple_choice, short_answer, essay, true_false] }
+        difficulty: { type: string, enum: [easy, medium, hard] }
+        cognitiveLevel: { type: [string, "null"] }
+        topicHint: { type: [string, "null"] }
+        outcomeId: { type: [string, "null"] }
+        sourceUploadId: { type: [string, "null"] }
+        citationIds:
+          type: array
           items: { type: string }
-        assessmentType:
-          { type: string, enum: [practice, daily, midterm, final, tka] }
-        difficulty: { type: string, enum: [easy, medium, hard, mixed] }
-        questionCount: { type: integer, minimum: 5, maximum: 50, default: 20 }
-        reviewMode: { type: string, enum: [quick, detail] }
-        teacherFocus: { type: string, maxLength: 500 }
-        exampleQuestion: { type: string, maxLength: 3000 }
+    CoverageReport:
+      type: object
+      required: [totalItems, difficultyCounts, questionTypeCounts, itemsWithSource, sourceCoverageFraction, meetsTargets, violations]
+      properties:
+        totalItems: { type: integer, minimum: 0 }
+        difficultyCounts:
+          type: object
+          properties:
+            easy: { type: integer, minimum: 0 }
+            medium: { type: integer, minimum: 0 }
+            hard: { type: integer, minimum: 0 }
+        questionTypeCounts:
+          type: object
+          properties:
+            multiple_choice: { type: integer, minimum: 0 }
+            short_answer: { type: integer, minimum: 0 }
+            essay: { type: integer, minimum: 0 }
+            true_false: { type: integer, minimum: 0 }
+        itemsWithSource: { type: integer, minimum: 0 }
+        sourceCoverageFraction: { type: number, minimum: 0, maximum: 1 }
+        meetsTargets: { type: boolean }
+        violations:
+          type: array
+          items: { $ref: "#/components/schemas/CoverageViolation" }
+    CoverageViolation:
+      type: object
+      required: [target, expected, actual, message]
+      properties:
+        target: { type: string }
+        expected: { type: number }
+        actual: { type: number }
+        message: { type: string }
+    SourceEvidence:
+      type: object
+      required: [uploadId, passageCount, totalCharCount]
+      properties:
+        uploadId: { type: string, format: uuid }
+        passageCount: { type: integer, minimum: 0 }
+        totalCharCount: { type: integer, minimum: 0 }
+    BlueprintValidationResult:
+      type: object
+      required: [valid, errors, warnings]
+      properties:
+        valid: { type: boolean }
+        errors:
+          type: array
+          items: { $ref: "#/components/schemas/BlueprintValidationError" }
+        warnings:
+          type: array
+          items: { $ref: "#/components/schemas/BlueprintValidationWarning" }
+    BlueprintValidationError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - schema_version_mismatch
+            - invalid_question_type
+            - invalid_difficulty
+            - invalid_cognitive_level
+            - sequence_out_of_range
+            - duplicate_sequence
+            - missing_source_upload_id
+            - total_items_below_min
+            - total_items_above_max
+            - difficulty_distribution_mismatch
+            - question_type_distribution_mismatch
+            - source_coverage_below_min
+        message: { type: string }
+        field: { type: string }
+        sequence: { type: integer }
+    BlueprintValidationWarning:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        field: { type: string }
+        sequence: { type: integer }
+    BlueprintPipelineResponse:
+      type: object
+      required: [snapshot, validation, cached]
+      properties:
+        snapshot: { $ref: "#/components/schemas/BlueprintSnapshot" }
+        validation: { $ref: "#/components/schemas/BlueprintValidationResult" }
+        cached: { type: boolean }
     AssessmentSummary:
       type: object
       required: [id, title, status, gradeLabel, subjectLabel, updatedAt]
@@ -1929,6 +3795,7 @@ components:
             progressCurrent: { type: [integer, "null"] }
             progressTotal: { type: [integer, "null"] }
             failureCode: { type: [string, "null"] }
+            failureMessage: { type: [string, "null"] }
             createdAt: { type: string, format: date-time }
             updatedAt: { type: string, format: date-time }
     MarketingCta:
@@ -2251,5 +4118,48 @@ components:
         data:
           type: array
           items: { $ref: "#/components/schemas/NotificationAuditRow" }
+    AdminPromptSummary:
+      type: object
+      required: [id, name, slug, status, version, activeVersion, versionCount, evalCount]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        description: { type: [string, "null"] }
+        status: { type: string, enum: [draft, active, archived] }
+        version: { type: integer, minimum: 1 }
+        activeVersion: { type: integer, minimum: 0 }
+        contextWindow: { type: [integer, "null"], minimum: 1 }
+        owner: { type: [string, "null"] }
+        versionCount: { type: integer, minimum: 0 }
+        evalCount: { type: integer, minimum: 0 }
+        avgLatencyMs: { type: [number, "null"], minimum: 0 }
+        avgCostUsd: { type: [number, "null"], minimum: 0 }
+        successRate: { type: [number, "null"], minimum: 0, maximum: 1 }
+        totalRuns: { type: integer, minimum: 0 }
+        lastRunAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ShareLinkResponse:
+      type: object
+      required: [id, token, assessmentId, workspaceId, expiresAt, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        token: { type: string }
+        assessmentId: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        expiresAt: { type: string, format: date-time }
+        revokedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+    InternalServerError:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
 security:
-  - sessionCookie: []
+  - BearerAuth: []
