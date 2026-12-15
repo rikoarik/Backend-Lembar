@@ -1,0 +1,92 @@
+name: Feature-by-feature QA (isolated)
+
+on:
+  push:
+    branches: ['qa/full-feature-verification']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  features:
+    name: ${{ matrix.feature.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        feature:
+          - name: Auth, sessions, roles and security
+            paths: test/auth test/common test/modules/auth test/modules/x1 test/security test/config
+          - name: Upload, storage, curriculum and sources
+            paths: test/modules/uploads test/modules/sources test/modules/catalog test/modules/curriculum test/infrastructure/storage.test.ts
+          - name: AI, generation, review, PDF and queue
+            paths: test/infrastructure/ai test/modules/ai test/modules/assessments test/modules/jobs test/infrastructure/queue test/infrastructure/pdf.test.ts test/modules/x3 test/modules/x5
+          - name: Share, exam, grading and results
+            paths: test/modules/lms
+          - name: Payment, plans, quota and school
+            paths: test/modules/payment test/modules/plans test/modules/quota test/modules/school test/modules/classes test/plan-catalog.test.ts
+          - name: Superadmin, CMS, notifications and operations
+            paths: test/modules/admin test/modules/marketing test/modules/notifications test/modules/ops test/modules/support test/modules/b8 test/bootstrap test/smoke test/scripts
+    env:
+      NODE_ENV: test
+      APP_ENV: test
+      DATABASE_URL: ''
+      DATABASE_REQUIRED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - name: Execute feature tests
+        run: pnpm exec vitest run --reporter=verbose ${{ matrix.feature.paths }}
+
+  postgres:
+    name: All features — isolated PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NODE_ENV: test
+      APP_ENV: test
+      DATABASE_URL: postgres://lembar_test:lembar_test@127.0.0.1:55432/lembar_test
+      DATABASE_REQUIRED: 'true'
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lembar_test
+          POSTGRES_PASSWORD: lembar_test
+          POSTGRES_DB: lembar_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U lembar_test -d lembar_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm run build
+      - name: Prepare disposable PostgreSQL schema
+        run: node scripts/prepare-test-db.mjs
+      - name: Run all unit and DB integration tests serially
+        run: pnpm exec vitest run --no-file-parallelism --reporter=verbose
+      - name: Production dependency audit
+        if: always()
+        run: pnpm audit --prod --audit-level high
