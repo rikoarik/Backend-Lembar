@@ -34,7 +34,17 @@ describe('school live regressions', () => {
   it('audit treats text metadata without applying JSON operators', async () => {
     query.mockImplementation(async (input: unknown) => {
       const sql = String(input ?? '');
-      if (sql.includes('suspended_at')) return { rows: [{ suspended: false }] };
+      if (sql.includes('FROM jwt_users'))
+        return {
+          rows: [
+            {
+              roles: ['school_admin'],
+              workspace_id: WORKSPACE_ID,
+              suspended: false,
+              session_version: 1,
+            },
+          ],
+        };
       if (sql.includes('COUNT(*)')) return { rows: [{ total: 0 }] };
       expect(sql).not.toContain('metadata->>');
       return { rows: [] };
@@ -52,7 +62,17 @@ describe('school live regressions', () => {
   it('usage uses the same free monthly limit as billing', async () => {
     query.mockImplementation(async (input: unknown) => {
       const sql = String(input ?? '');
-      if (sql.includes('suspended_at')) return { rows: [{ suspended: false }] };
+      if (sql.includes('FROM jwt_users'))
+        return {
+          rows: [
+            {
+              roles: ['school_admin'],
+              workspace_id: WORKSPACE_ID,
+              suspended: false,
+              session_version: 1,
+            },
+          ],
+        };
       if (sql.includes('SUM(units)')) return { rows: [{ quota_used: '0' }] };
       if (sql.includes('workspace_plans')) return { rows: [{ plan: 'free' }] };
       return { rows: [] };
@@ -71,7 +91,17 @@ describe('school live regressions', () => {
   it('notifications fail closed when outbox has no workspace_id', async () => {
     query.mockImplementation(async (input: unknown) => {
       const sql = String(input ?? '');
-      if (sql.includes('suspended_at')) return { rows: [{ suspended: false }] };
+      if (sql.includes('FROM jwt_users'))
+        return {
+          rows: [
+            {
+              roles: ['school_admin'],
+              workspace_id: WORKSPACE_ID,
+              suspended: false,
+              session_version: 1,
+            },
+          ],
+        };
       if (sql.includes('information_schema.tables')) return { rows: [{ exists: true }] };
       if (sql.includes('information_schema.columns')) return { rows: [{ exists: false }] };
       return { rows: [{ count: '1', id: 'global-secret' }] };
@@ -95,7 +125,9 @@ describe('school live regressions', () => {
   });
 
   it('notifications enforce suspension through database-backed JWT middleware', async () => {
-    query.mockResolvedValue({ rows: [{ suspended: true }] });
+    query.mockResolvedValue({
+      rows: [{ roles: ['school_admin'], workspace_id: WORKSPACE_ID, suspended: true }],
+    });
     const app = Fastify();
     await registerSchoolNotificationsRoutes(app, { db, jwtSecret: SECRET });
     const response = await app.inject({
@@ -107,4 +139,38 @@ describe('school live regressions', () => {
     expect(response.json().message).toContain('ditangguhkan');
     expect(query).toHaveBeenCalledTimes(1);
   });
+});
+
+it('preserves short-answer counts and review mode when saving a generation template', async () => {
+  const { registerTemplateRoutes } = await import(
+    '../../../src/modules/templates/adapters/http/templateRoutes.js'
+  );
+  query
+    .mockResolvedValueOnce({
+      rows: [
+        {
+          roles: ['school_admin'],
+          workspace_id: WORKSPACE_ID,
+          suspended: false,
+          session_version: 1,
+        },
+      ],
+    })
+    .mockResolvedValueOnce({ rows: [{ id: 'template' }] });
+  const app = Fastify();
+  await registerTemplateRoutes(app, { db, jwtSecret: SECRET });
+  const config = {
+    questionCount: 5,
+    questionTypeCounts: { short_answer: 3, essay: 2 },
+    reviewMode: 'detail',
+  };
+  const response = await app.inject({
+    method: 'POST',
+    url: '/v1/templates',
+    headers: { authorization },
+    payload: { name: 'Latihan', config },
+  });
+  expect(response.statusCode).toBe(201);
+  expect(JSON.parse(query.mock.calls[1]![1][3])).toMatchObject(config);
+  await app.close();
 });

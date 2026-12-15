@@ -6,6 +6,7 @@
  */
 import { randomBytes, createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
+import { hashPassword } from '../../auth/infrastructure/password.js';
 
 import type {
   SchoolWorkspace,
@@ -20,7 +21,12 @@ export interface SchoolWorkspaceStore {
   createWorkspace(tenantId: string, name: string, level: string): Promise<SchoolWorkspace>;
   getWorkspace(tenantId: string, workspaceId: string): Promise<SchoolWorkspace | null>;
   listMembers(tenantId: string, workspaceId: string): Promise<SchoolMember[]>;
-  updateMemberRole(tenantId: string, workspaceId: string, memberId: string, role: SchoolMember['role']): Promise<SchoolMember | null>;
+  updateMemberRole(
+    tenantId: string,
+    workspaceId: string,
+    memberId: string,
+    role: SchoolMember['role'],
+  ): Promise<SchoolMember | null>;
   removeMember(tenantId: string, workspaceId: string, memberId: string): Promise<boolean>;
 }
 
@@ -45,19 +51,22 @@ export interface SchoolInvitationStore {
   } | null>;
   markAccepted(tokenHash: string, userId: string): Promise<void>;
   saveMember(tenantId: string, workspaceId: string, member: SchoolMember): Promise<void>;
-  saveUser(id: string, email: string, passwordHash: string): Promise<{ id: string; email: string }>;
-  getUserByEmail(email: string): Promise<{ id: string; email: string; passwordHash: string } | null>;
+  saveUser(
+    id: string,
+    email: string,
+    passwordHash: string,
+    workspaceId: string,
+    role: SchoolMember['role'],
+  ): Promise<{ id: string; email: string }>;
+  getUserByEmail(
+    email: string,
+  ): Promise<{ id: string; email: string; passwordHash: string } | null>;
 }
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
-}
-
-function hashPassword(password: string): string {
-  // Simple hash for test layer — production uses bcrypt via AuthService
-  return createHash('sha256').update(password).digest('hex');
 }
 
 export class SchoolService {
@@ -67,11 +76,7 @@ export class SchoolService {
     private readonly clock: () => Date = () => new Date(),
   ) {}
 
-  async createWorkspace(
-    tenantId: string,
-    name: string,
-    level: string,
-  ): Promise<SchoolWorkspace> {
+  async createWorkspace(tenantId: string, name: string, level: string): Promise<SchoolWorkspace> {
     return this.workspaceStore.createWorkspace(tenantId, name, level);
   }
 
@@ -99,6 +104,15 @@ export class SchoolService {
     };
   }
 
+  async previewInvitation(
+    token: string,
+  ): Promise<{ status: 'pending' | 'expired' | 'invalid'; email?: string }> {
+    const invitation = await this.invitationStore.findByTokenHash(hashToken(token));
+    if (!invitation || invitation.state !== 'pending') return { status: 'invalid' };
+    if (invitation.expiresAt <= this.clock()) return { status: 'expired', email: invitation.email };
+    return { status: 'pending', email: invitation.email };
+  }
+
   async acceptInvitation(input: AcceptInvitationInput): Promise<AcceptInvitationResult> {
     const tokenHash = hashToken(input.token);
     const invitation = await this.invitationStore.findByTokenHash(tokenHash);
@@ -117,11 +131,13 @@ export class SchoolService {
     let user = await this.invitationStore.getUserByEmail(invitation.email);
     if (!user) {
       const id = randomUUID();
-      user = await this.invitationStore.saveUser(
+      user = (await this.invitationStore.saveUser(
         id,
         invitation.email,
-        hashPassword(input.password),
-      ) as { id: string; email: string; passwordHash: string };
+        await hashPassword(input.password),
+        invitation.workspaceId,
+        invitation.role as SchoolMember['role'],
+      )) as { id: string; email: string; passwordHash: string };
     }
 
     // Add member to workspace
@@ -136,7 +152,12 @@ export class SchoolService {
     // Mark invitation as accepted (one-time use)
     await this.invitationStore.markAccepted(tokenHash, user.id);
 
-    return { userId: user.id, workspaceId: invitation.workspaceId };
+    return {
+      userId: user.id,
+      workspaceId: invitation.workspaceId,
+      email: user.email,
+      role: invitation.role as SchoolMember['role'],
+    };
   }
 
   async listMembers(tenantId: string, workspaceId: string): Promise<SchoolMember[]> {
@@ -152,11 +173,7 @@ export class SchoolService {
     return this.workspaceStore.updateMemberRole(tenantId, workspaceId, memberId, role);
   }
 
-  async removeMember(
-    tenantId: string,
-    workspaceId: string,
-    memberId: string,
-  ): Promise<boolean> {
+  async removeMember(tenantId: string, workspaceId: string, memberId: string): Promise<boolean> {
     return this.workspaceStore.removeMember(tenantId, workspaceId, memberId);
   }
 }

@@ -7,8 +7,7 @@
  * Auth: JWT Bearer via createJwtAuthMiddleware + requireRole(['school_admin'])
  * workspaceId: from request.jwtUser.workspaceId
  *
- * Mechanism: updates auth_workspace_memberships.state to 'suspended' / 'active'.
- * The table already has a CHECK constraint allowing 'active' | 'suspended' | 'revoked'.
+ * Mechanism: updates jwt_users, the same source of truth used by JWT auth.
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 
@@ -54,14 +53,24 @@ export async function registerSuspendRoutes(
       const pool = getPool(db);
       if (!pool) {
         return reply.status(503).send({
-          error: { code: 'DB_UNAVAILABLE', message: 'Database tidak tersedia', requestId, retryable: true },
+          error: {
+            code: 'DB_UNAVAILABLE',
+            message: 'Database tidak tersedia',
+            requestId,
+            retryable: true,
+          },
         });
       }
 
       // Prevent self-suspension
       if (memberId === actorId) {
         return reply.status(400).send({
-          error: { code: 'VALIDATION_FAILED', message: 'Tidak dapat menangguhkan akun Anda sendiri', requestId, retryable: false },
+          error: {
+            code: 'VALIDATION_FAILED',
+            message: 'Tidak dapat menangguhkan akun Anda sendiri',
+            requestId,
+            retryable: false,
+          },
         });
       }
 
@@ -80,32 +89,40 @@ export async function registerSuspendRoutes(
         );
         if (Number(adminCount.rows[0]?.count ?? 0) <= 1) {
           return reply.status(409).send({
-            error: { code: 'STATE_CONFLICT', message: 'Admin sekolah terakhir tidak dapat ditangguhkan', requestId, retryable: false },
+            error: {
+              code: 'STATE_CONFLICT',
+              message: 'Admin sekolah terakhir tidak dapat ditangguhkan',
+              requestId,
+              retryable: false,
+            },
           });
         }
       }
 
-      // Update membership state to 'suspended' — only if this member belongs to the workspace
+      // jwt_users is the source of truth for JWT roles and workspace membership.
       const res = await pool.query<{ id: string; state: string }>(
-        `UPDATE auth_workspace_memberships
-            SET state = 'suspended'
-          WHERE account_id = $1
-            AND tenant_id  = $2
-            AND state      = 'active'
-          RETURNING id, state`,
+        `UPDATE jwt_users
+            SET suspended_at = COALESCE(suspended_at, now()), updated_at = now()
+          WHERE id = $1::uuid AND workspace_id = $2::uuid
+          RETURNING id, CASE WHEN suspended_at IS NULL THEN 'active' ELSE 'suspended' END AS state`,
         [memberId, workspaceId],
       );
 
       if (res.rows.length === 0) {
         // Either member not found or already suspended/revoked
         const check = await pool.query<{ state: string }>(
-          `SELECT state FROM auth_workspace_memberships
-            WHERE account_id = $1 AND tenant_id = $2`,
+          `SELECT CASE WHEN suspended_at IS NULL THEN 'active' ELSE 'suspended' END AS state
+             FROM jwt_users WHERE id = $1::uuid AND workspace_id = $2::uuid`,
           [memberId, workspaceId],
         );
         if (check.rows.length === 0) {
           return reply.status(404).send({
-            error: { code: 'NOT_FOUND', message: `Member ${memberId} tidak ditemukan di workspace ini`, requestId, retryable: false },
+            error: {
+              code: 'NOT_FOUND',
+              message: `Member ${memberId} tidak ditemukan di workspace ini`,
+              requestId,
+              retryable: false,
+            },
           });
         }
         // Already suspended — idempotent OK
@@ -137,30 +154,38 @@ export async function registerSuspendRoutes(
       const pool = getPool(db);
       if (!pool) {
         return reply.status(503).send({
-          error: { code: 'DB_UNAVAILABLE', message: 'Database tidak tersedia', requestId, retryable: true },
+          error: {
+            code: 'DB_UNAVAILABLE',
+            message: 'Database tidak tersedia',
+            requestId,
+            retryable: true,
+          },
         });
       }
 
-      // Update membership state back to 'active' — only if currently suspended
+      // Reactivate the JWT user in this workspace.
       const res = await pool.query<{ id: string; state: string }>(
-        `UPDATE auth_workspace_memberships
-            SET state = 'active'
-          WHERE account_id = $1
-            AND tenant_id  = $2
-            AND state      = 'suspended'
-          RETURNING id, state`,
+        `UPDATE jwt_users
+            SET suspended_at = NULL, suspended_reason = NULL, updated_at = now()
+          WHERE id = $1::uuid AND workspace_id = $2::uuid AND suspended_at IS NOT NULL
+          RETURNING id, 'active'::text AS state`,
         [memberId, workspaceId],
       );
 
       if (res.rows.length === 0) {
         const check = await pool.query<{ state: string }>(
-          `SELECT state FROM auth_workspace_memberships
-            WHERE account_id = $1 AND tenant_id = $2`,
+          `SELECT CASE WHEN suspended_at IS NULL THEN 'active' ELSE 'suspended' END AS state
+             FROM jwt_users WHERE id = $1::uuid AND workspace_id = $2::uuid`,
           [memberId, workspaceId],
         );
         if (check.rows.length === 0) {
           return reply.status(404).send({
-            error: { code: 'NOT_FOUND', message: `Member ${memberId} tidak ditemukan di workspace ini`, requestId, retryable: false },
+            error: {
+              code: 'NOT_FOUND',
+              message: `Member ${memberId} tidak ditemukan di workspace ini`,
+              requestId,
+              retryable: false,
+            },
           });
         }
         // Already active — idempotent OK

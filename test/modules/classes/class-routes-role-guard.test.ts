@@ -34,11 +34,21 @@ interface RecordedQuery {
 }
 
 /** Pool palsu: mencatat query, membalas suspensi + hasil per-statement. */
-function makePool(calls: RecordedQuery[]) {
+function makePool(calls: RecordedQuery[], roles: Role[], sessionVersion: number) {
   return {
     query: vi.fn(async (text: string, values?: unknown[]) => {
       calls.push({ text, values: values ?? [] });
-      if (text.includes('suspended_at')) return { rows: [{ suspended: false }] };
+      if (text.includes('suspended_at'))
+        return {
+          rows: [
+            {
+              suspended: false,
+              roles,
+              workspace_id: WORKSPACE_ID,
+              session_version: sessionVersion,
+            },
+          ],
+        };
       if (text.trim().toUpperCase().startsWith('INSERT')) {
         return { rows: [{ id: CLASS_ID, name: 'Kelas A', studentCount: 0 }] };
       }
@@ -48,8 +58,12 @@ function makePool(calls: RecordedQuery[]) {
   };
 }
 
-function buildApp(calls: RecordedQuery[]): FastifyInstance {
-  getPool.mockReturnValue(makePool(calls));
+function buildApp(
+  calls: RecordedQuery[],
+  roles: Role[] = ['school_admin'],
+  sessionVersion = 1,
+): FastifyInstance {
+  getPool.mockReturnValue(makePool(calls, roles, sessionVersion));
   const app = Fastify({ logger: false });
   void registerClassRoutes(app, { db: {} as never, jwtSecret: JWT_SECRET });
   return app;
@@ -85,7 +99,7 @@ describe('BUG-04 — /v1/classes role guard (backend, bukan hanya BFF)', () => {
     for (const route of ALL_CLASS_ROUTES) {
       it(`${role} ditolak 403 pada ${route.method} ${route.url}`, async () => {
         const calls: RecordedQuery[] = [];
-        const app = buildApp(calls);
+        const app = buildApp(calls, [role]);
         const response = await app.inject({
           method: route.method,
           url: route.url,
@@ -104,7 +118,7 @@ describe('BUG-04 — /v1/classes role guard (backend, bukan hanya BFF)', () => {
   }
 
   it('teacher ditolak 403 pada POST /v1/classes (acceptance: curl/Swagger langsung ke backend)', async () => {
-    const app = buildApp([]);
+    const app = buildApp([], ['teacher']);
     const response = await app.inject({
       method: 'POST',
       url: '/v1/classes',
@@ -118,7 +132,7 @@ describe('BUG-04 — /v1/classes role guard (backend, bukan hanya BFF)', () => {
   });
 
   it('user dengan role ganda teacher+school_admin tetap lolos', async () => {
-    const app = buildApp([]);
+    const app = buildApp([], ['teacher', 'school_admin']);
     const response = await app.inject({
       method: 'POST',
       url: '/v1/classes',
@@ -132,7 +146,7 @@ describe('BUG-04 — /v1/classes role guard (backend, bukan hanya BFF)', () => {
 
   for (const role of ['school_admin', 'superadmin'] as const) {
     it(`${role} tetap bisa membuat kelas (201)`, async () => {
-      const app = buildApp([]);
+      const app = buildApp([], [role]);
       const response = await app.inject({
         method: 'POST',
         url: '/v1/classes',
@@ -147,7 +161,7 @@ describe('BUG-04 — /v1/classes role guard (backend, bukan hanya BFF)', () => {
   }
 
   it('token tanpa role sama sekali ditolak 403 (bukan 500)', async () => {
-    const app = buildApp([]);
+    const app = buildApp([], []);
     const response = await app.inject({ method: 'GET', url: '/v1/classes', headers: auth([]) });
 
     expect(response.statusCode).toBe(403);
@@ -156,7 +170,7 @@ describe('BUG-04 — /v1/classes role guard (backend, bukan hanya BFF)', () => {
   });
 
   it('tanpa token tetap 401 (auth dulu, lalu role)', async () => {
-    const app = buildApp([]);
+    const app = buildApp([], ['school_admin']);
     const response = await app.inject({
       method: 'POST',
       url: '/v1/classes',
@@ -217,4 +231,26 @@ describe('BUG-04 — /v1/classes role guard (backend, bukan hanya BFF)', () => {
     expect(insert?.values).not.toContain(OTHER_WORKSPACE_ID);
     await app.close();
   });
+});
+
+it('denies a stale admin claim after a role change', async () => {
+  const app = buildApp([], ['teacher']);
+  const response = await app.inject({
+    method: 'GET',
+    url: '/v1/classes',
+    headers: auth(['school_admin']),
+  });
+  expect(response.statusCode).toBe(403);
+  await app.close();
+});
+
+it('rejects sessions revoked by logout even when the role is unchanged', async () => {
+  const app = buildApp([], ['school_admin'], 2);
+  const response = await app.inject({
+    method: 'GET',
+    url: '/v1/classes',
+    headers: auth(['school_admin']),
+  });
+  expect(response.statusCode).toBe(401);
+  await app.close();
 });
