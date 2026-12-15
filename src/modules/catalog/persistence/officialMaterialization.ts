@@ -66,7 +66,7 @@ export interface OfficialChainIds {
  * caller's workspace when it has one, otherwise a shared official tenant
  * created on first use.
  */
-async function resolveOfficialTenant(pool: Pool, workspaceId: string | null): Promise<string> {
+export async function resolveOfficialTenant(pool: Pool, workspaceId: string | null): Promise<string> {
   if (workspaceId) {
     const existing = await pool.query<{ id: string }>(
       `SELECT id FROM tenants WHERE id = $1::uuid LIMIT 1`,

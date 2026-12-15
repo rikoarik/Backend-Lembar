@@ -15,7 +15,11 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { Pool } from 'pg';
 import { and, eq, isNotNull } from 'drizzle-orm';
-import { MATERIAL_KINDS, APPROVED_SOURCE_RIGHTS, SOURCE_RIGHTS_VALUES } from '../../../curriculum/persistence/schema.js';
+import {
+  MATERIAL_KINDS,
+  APPROVED_SOURCE_RIGHTS,
+  SOURCE_RIGHTS_VALUES,
+} from '../../../curriculum/persistence/schema.js';
 import { randomUUID } from 'node:crypto';
 
 import type { Database } from '../../../../infrastructure/database/db.js';
@@ -40,6 +44,7 @@ import {
   resolveOfficialSubject,
 } from '../../officialCatalog.js';
 import {
+  resolveOfficialTenant,
   OfficialOutcomeNotFound,
   findMaterializedOfficialChain,
   isUuid,
@@ -303,7 +308,22 @@ function officialSubjectIdFromOutcomeId(outcomeId: string): string | null {
  * grade rows owned by the caller's tenant. Shared by the public and admin read
  * routes so both surfaces can never drift apart.
  */
-async function listGradesFor(db: Database | undefined, request: FastifyRequest): Promise<unknown[]> {
+async function listGradesFor(
+  db: Database | undefined,
+  request: FastifyRequest,
+): Promise<unknown[]> {
+  const pool = db ? getPool(db) : undefined;
+  if (pool) {
+    const rows = await pool.query(
+      `SELECT id,label,CASE WHEN published_version IS NULL THEN 'archived' ELSE 'active' END AS status FROM grades
+    WHERE (tenant_id=$1 OR code LIKE 'forma-class-%') AND code NOT LIKE 'official-%' AND (published_version IS NOT NULL OR $2) ORDER BY ordering,label`,
+      [
+        request.jwtUser?.workspaceId ?? null,
+        request.jwtUser?.roles.includes('superadmin') ?? false,
+      ],
+    );
+    return [...OFFICIAL_GRADES, ...rows.rows];
+  }
   const tenantId = request.jwtUser?.workspaceId;
   if (db && tenantId) {
     try {
@@ -350,6 +370,19 @@ async function listSubjectsFor(
   gradeId: string,
   request: FastifyRequest,
 ): Promise<unknown[]> {
+  const pool = db ? getPool(db) : undefined;
+  if (pool && (isUuid(gradeId) || OFFICIAL_GRADES.some((g) => g.id === gradeId))) {
+    const rows = await pool.query(
+      `SELECT s.id,s.title AS label,CASE WHEN s.published_version IS NULL THEN 'archived' ELSE 'active' END AS status FROM subjects s JOIN grades g ON g.id=s.grade_id
+    WHERE (s.tenant_id=$1 OR s.code LIKE 'forma-subject-%') AND (g.id::text=$2 OR g.code='official-extension-'||$2) AND (s.published_version IS NOT NULL OR $3) ORDER BY s.ordering,s.title`,
+      [
+        request.jwtUser?.workspaceId ?? null,
+        gradeId,
+        request.jwtUser?.roles.includes('superadmin') ?? false,
+      ],
+    );
+    return [...listOfficialSubjects(gradeId), ...rows.rows];
+  }
   const tenantId = request.jwtUser?.workspaceId;
   if (db && tenantId) {
     try {
@@ -428,8 +461,8 @@ async function listOutcomeOptions(
 ): Promise<{ id: string; label: string }[]> {
   if (isUuid(subjectId)) {
     const result = await pool.query<{ id: string; code: string; text: string }>(
-      `SELECT id, code, text FROM outcomes WHERE subject_id = $1::uuid ORDER BY ordering, code`,
-      [subjectId],
+      `SELECT id, code, text FROM outcomes WHERE subject_id = $1::uuid AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) ORDER BY ordering, code`,
+      [subjectId, workspaceId],
     );
     return result.rows.map((row) => ({ id: row.id, label: `${row.code} — ${row.text}` }));
   }
@@ -442,7 +475,7 @@ async function listOutcomeOptions(
   // instead of materializing a parallel one.
   const existing = await findMaterializedOfficialChain(pool, subjectId, workspaceId);
   if (existing) {
-    return [{ id: existing.outcomeId, label: `CP — ${ref.cpLabel}` }];
+    return listOutcomeOptions(pool, existing.subjectId, existing.tenantId);
   }
 
   return officialOutcomeOption(subjectId);
@@ -545,6 +578,25 @@ export async function registerCatalogRoutes(
       );
     }
 
+    const catalogPool = db ? getPool(db) : undefined;
+    if (catalogPool && resolveOfficialSubject(q.subjectId)) {
+      const official = listOfficialMaterials(q.gradeId, q.subjectId);
+      if (!official.length) return { data: [] };
+      const rows = await catalogPool.query(
+        `SELECT id,title AS label,outcome_id AS "outcomeId",details,'active' AS status FROM materials
+       WHERE published_version IS NOT NULL AND NOT archived AND details->>'catalogSubject'=$1 AND details->>'catalogGrade'=$2 AND details->>'curriculum'=$3 AND (details->>'publicCatalog'='true' OR tenant_id=$4)`,
+        [q.subjectId, q.gradeId, q.curriculumVersionId, request.jwtUser?.workspaceId ?? null],
+      );
+      return { data: [...official, ...rows.rows] };
+    }
+    if (catalogPool && isUuid(q.subjectId)) {
+      const rows = await catalogPool.query(
+        `SELECT m.id,m.title AS label,m.outcome_id AS "outcomeId",m.details,'active' AS status FROM materials m JOIN subjects s ON s.id=m.subject_id JOIN grades g ON g.id=s.grade_id
+      WHERE s.id=$1 AND (g.id::text=$2 OR g.code='official-extension-'||$2) AND (m.tenant_id=$3 OR (s.code LIKE 'forma-subject-%' AND m.details->>'publicCatalog'='true')) AND COALESCE(m.details->>'curriculum',$4)=$4 AND m.published_version IS NOT NULL AND NOT m.archived AND s.published_version IS NOT NULL AND g.published_version IS NOT NULL`,
+        [q.subjectId, q.gradeId, request.jwtUser?.workspaceId ?? null, q.curriculumVersionId],
+      );
+      return { data: rows.rows };
+    }
     const tenantId = request.jwtUser?.workspaceId;
     if (db && tenantId) {
       try {
@@ -612,6 +664,16 @@ export async function registerCatalogRoutes(
       }
       const status = body.status;
 
+      if (db && getPool(db)) {
+        if (!isUuid(id))
+          return validationError(reply, 'Referensi resmi tidak dapat diubah.', requestId);
+        const result = await getPool(db)!.query(
+          `UPDATE grades SET published_version=$3,updated_at=now() WHERE id=$1 AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) AND code LIKE 'forma-%' RETURNING id`,
+          [id, actor?.workspaceId ?? null, status === 'active' ? 1 : null],
+        );
+        if (!result.rowCount) return notFoundError(reply, 'Data tidak tersedia.', requestId);
+        return { data: { id, status } };
+      }
       // Update in-memory fallback
       const fallbackItem = FALLBACK_GRADES.find((g) => g.id === id);
       if (fallbackItem) fallbackItem.status = status;
@@ -628,7 +690,9 @@ export async function registerCatalogRoutes(
         }
       }
 
-      await auditLog(db, actor?.userId ?? 'unknown', 'catalog.grade.status', 'grade', id, { status });
+      await auditLog(db, actor?.userId ?? 'unknown', 'catalog.grade.status', 'grade', id, {
+        status,
+      });
 
       return reply.status(200).send({ data: { id, status } });
     },
@@ -653,6 +717,16 @@ export async function registerCatalogRoutes(
       }
       const status = body.status;
 
+      if (db && getPool(db)) {
+        if (!isUuid(id))
+          return validationError(reply, 'Referensi resmi tidak dapat diubah.', requestId);
+        const result = await getPool(db)!.query(
+          `UPDATE subjects SET published_version=$3,updated_at=now() WHERE id=$1 AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) AND code LIKE 'forma-%' RETURNING id`,
+          [id, actor?.workspaceId ?? null, status === 'active' ? 1 : null],
+        );
+        if (!result.rowCount) return notFoundError(reply, 'Data tidak tersedia.', requestId);
+        return { data: { id, status } };
+      }
       // Update in-memory fallback
       const fallbackItem = FALLBACK_SUBJECTS.find((s) => s.id === id);
       if (fallbackItem) fallbackItem.status = status;
@@ -689,6 +763,21 @@ export async function registerCatalogRoutes(
 
     const label = body.label.trim();
     const status: CatalogStatus = body.status === 'archived' ? 'archived' : 'active';
+    const pool = db ? getPool(db) : undefined;
+    if (pool) {
+      const tenant = await resolveOfficialTenant(pool, actor?.workspaceId ?? null);
+      const cur = (
+        await pool.query(
+          `INSERT INTO curricula(tenant_id,slug,code,title,level,active,published_version) VALUES($1,'forma-custom','forma-custom','Kurikulum sekolah','other',true,1) ON CONFLICT(tenant_id,code) DO UPDATE SET updated_at=now() RETURNING id`,
+          [tenant],
+        )
+      ).rows[0];
+      const item = await pool.query(
+        'INSERT INTO grades(curriculum_id,tenant_id,code,label,ordering,published_version) VALUES($1,$2,$3,$4,999,$5) RETURNING id,label',
+        [cur.id, tenant, 'forma-class-' + randomUUID(), label, status === 'active' ? 1 : null],
+      );
+      return reply.code(201).send({ data: { ...item.rows[0], status } });
+    }
     const id = `grade-${labelToSlug(label)}-${randomUUID().slice(0, 8)}`;
 
     const newItem: CatalogGradeOption = {
@@ -738,6 +827,36 @@ export async function registerCatalogRoutes(
 
     const label = body.label.trim();
     const status: CatalogStatus = body.status === 'archived' ? 'archived' : 'active';
+    const pool = db ? getPool(db) : undefined;
+    if (pool) {
+      const tenant = await resolveOfficialTenant(pool, actor?.workspaceId ?? null);
+      const gradeId = String((body as { gradeId?: string }).gradeId ?? '');
+      const official = OFFICIAL_GRADES.find((g) => g.id === gradeId);
+      let parent = gradeId;
+      if (official) {
+        const cur = (
+          await pool.query(
+            `INSERT INTO curricula(tenant_id,slug,code,title,level,active,published_version) VALUES($1,'forma-custom','forma-custom','Kurikulum sekolah','other',true,1) ON CONFLICT(tenant_id,code) DO UPDATE SET updated_at=now() RETURNING id`,
+            [tenant],
+          )
+        ).rows[0];
+        parent = (
+          await pool.query(
+            `INSERT INTO grades(curriculum_id,tenant_id,code,label,ordering,published_version) VALUES($1,$2,$3,$4,999,1) ON CONFLICT(curriculum_id,code) DO UPDATE SET updated_at=now() RETURNING id`,
+            [cur.id, tenant, 'official-extension-' + gradeId, official.label],
+          )
+        ).rows[0].id;
+      }
+      if (!isUuid(parent)) return validationError(reply, 'Pilih kelas.', requestId);
+      const item = await pool.query(
+        `WITH p AS (INSERT INTO phases(grade_id,curriculum_id,tenant_id,code,label,ordering,published_version)
+      SELECT id,curriculum_id,tenant_id,'custom','Kustom',999,1 FROM grades WHERE id=$1 AND tenant_id=$2 AND published_version IS NOT NULL ON CONFLICT(grade_id,code) DO UPDATE SET updated_at=now() RETURNING *)
+      INSERT INTO subjects(phase_id,grade_id,curriculum_id,tenant_id,code,title,ordering,published_version) SELECT id,grade_id,curriculum_id,tenant_id,$3,$4,999,$5 FROM p RETURNING id,title AS label`,
+        [parent, tenant, 'forma-subject-' + randomUUID(), label, status === 'active' ? 1 : null],
+      );
+      if (!item.rowCount) return validationError(reply, 'Kelas tidak tersedia.', requestId);
+      return reply.code(201).send({ data: { ...item.rows[0], status } });
+    }
     const id = `subject-${labelToSlug(label)}-${randomUUID().slice(0, 8)}`;
 
     const newItem: CatalogSubjectOption = {
@@ -797,58 +916,78 @@ export async function registerCatalogRoutes(
       );
     }
     const tenantId = request.jwtUser?.workspaceId ?? null;
-    // The picker hands back official slugs, but a material created against an
-    // official CP is stored under the *materialized* chain uuids — so a slug
-    // query has to resolve to those uuids before it can match rows, otherwise a
-    // freshly created material is invisible to the admin who made it. Falls back
-    // to the official snapshot when nothing was materialized yet.
     const pool = db ? getPool(db) : undefined;
     const chain =
-      pool && tenantId && !isUuid(q.subjectId)
+      pool && !isUuid(q.subjectId)
         ? await findMaterializedOfficialChain(pool, q.subjectId, tenantId)
         : null;
-    const effectiveSubjectId = chain?.subjectId ?? q.subjectId;
-    const effectiveGradeId = chain?.gradeId ?? q.gradeId;
-    if (db && tenantId && isUuid(effectiveSubjectId) && isUuid(effectiveGradeId)) {
-      try {
-        const rows = await db
-          .select({
-            id: materials.id,
-            label: materials.title,
-            outcomeId: materials.outcomeId,
-            publishedVersion: materials.publishedVersion,
-            tenantId: materials.tenantId,
-          })
-          .from(materials)
-          .where(
-            and(
-              eq(materials.tenantId, tenantId),
-              eq(materials.gradeId, effectiveGradeId),
-              eq(materials.subjectId, effectiveSubjectId),
-            ),
-          );
-        if (rows.length > 0) {
-          return reply.status(200).send({
-            data: [
-              ...rows.map((r) => ({
-                id: r.id,
-                label: r.label,
-                outcomeId: r.outcomeId ?? null,
-                status: r.publishedVersion ? ('active' as const) : ('draft' as const),
-              })),
-              // The DB branch owns the official CP entry, but the snapshot
-              // topics have no DB rows — keep them so creating one material
-              // does not wipe the topic list out of the admin view.
-              ...materializedOfficialTopicMaterials(q.gradeId, q.subjectId),
-            ],
-          });
-        }
-      } catch {
-        // fall through to the official catalog
-      }
+    const sid = chain?.subjectId ?? q.subjectId;
+    if (pool && isUuid(sid)) {
+      const rows = await pool.query(
+        `SELECT id,title AS label,code,kind,source_rights AS "sourceRights",outcome_id AS "outcomeId",details,current_version AS revision,
+       CASE WHEN published_version IS NULL THEN 'draft' ELSE 'active' END AS status
+       FROM materials WHERE tenant_id=COALESCE($1::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) AND subject_id=$2 AND (grade_id::text=$3 OR grade_id IN (SELECT id FROM grades WHERE code='official-extension-'||$3)) AND NOT archived
+       AND COALESCE(details->>'catalogGrade',$4)=$4 AND COALESCE(details->>'curriculum',$5)=$5 ORDER BY updated_at DESC`,
+        [
+          chain?.tenantId ?? tenantId,
+          sid,
+          chain?.gradeId ?? q.gradeId,
+          q.gradeId,
+          q.curriculumVersionId,
+        ],
+      );
+      if (rows.rows.length)
+        return {
+          data: [...rows.rows, ...materializedOfficialTopicMaterials(q.gradeId, q.subjectId)],
+        };
     }
-    return reply.status(200).send({ data: listOfficialMaterials(q.gradeId, q.subjectId) });
+    return { data: listOfficialMaterials(q.gradeId, q.subjectId) };
   });
+  app.post('/v1/admin/catalog/outcomes', { preHandler: adminGuard }, async (request, reply) => {
+    const { subjectId, code, text } = (request.body ?? {}) as Record<string, unknown>;
+    const pool = db ? getPool(db) : undefined;
+    const tid = request.jwtUser?.workspaceId ?? null;
+    if (
+      !pool ||
+      typeof subjectId !== 'string' ||
+      typeof code !== 'string' ||
+      !code.trim() ||
+      typeof text !== 'string' ||
+      !text.trim() ||
+      (!isUuid(subjectId) && !resolveOfficialSubject(subjectId))
+    )
+      return validationError(reply, 'Lengkapi mapel, kode dan capaian.', getRequestId(request));
+    const chain = isUuid(subjectId) ? null : await materializeOfficialOutcome(pool, subjectId, tid);
+    const result = await pool.query(
+      `INSERT INTO outcomes(subject_id,phase_id,grade_id,curriculum_id,tenant_id,code,text,bloom_level,ordering,published_version)
+    SELECT id,phase_id,grade_id,curriculum_id,tenant_id,$3,$4,'understand',0,1 FROM subjects WHERE id=$1 AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) ON CONFLICT(subject_id,code) DO NOTHING RETURNING id`,
+      [chain?.subjectId ?? subjectId, chain?.tenantId ?? tid, code.trim(), text.trim()],
+    );
+    if (!result.rowCount)
+      return validationError(
+        reply,
+        'Kode sudah digunakan atau mapel tidak tersedia.',
+        getRequestId(request),
+      );
+    return { data: result.rows[0] };
+  });
+  app.delete(
+    '/v1/admin/catalog/materials/:id',
+    { preHandler: adminGuard },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const pool = db ? getPool(db) : undefined;
+      if (!pool || !isUuid(id))
+        return validationError(reply, 'Materi tidak valid.', getRequestId(request));
+      const result = await pool.query(
+        `UPDATE materials SET archived=true,published_version=NULL WHERE id=$1 AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) RETURNING id`,
+        [id, request.jwtUser?.workspaceId ?? null],
+      );
+      if (!result.rowCount)
+        return notFoundError(reply, 'Materi tidak tersedia.', getRequestId(request));
+      return { data: result.rows[0] };
+    },
+  );
 
   app.get('/v1/admin/catalog/outcomes', { preHandler: adminGuard }, async (request, reply) => {
     const subjectId = String((request.query as { subjectId?: string }).subjectId ?? '');
@@ -866,13 +1005,18 @@ export async function registerCatalogRoutes(
     }
     return reply
       .status(200)
-      .send({ data: await listOutcomeOptions(pool, subjectId, request.jwtUser?.workspaceId ?? null) });
+      .send({
+        data: await listOutcomeOptions(pool, subjectId, request.jwtUser?.workspaceId ?? null),
+      });
   });
 
   // POST /v1/admin/catalog/materials — trusted parent linkage is derived from outcome.
   app.post('/v1/admin/catalog/materials', { preHandler: adminGuard }, async (request, reply) => {
     const body = request.body as {
       outcomeId?: unknown;
+      id?: string;
+      revision?: number;
+      details?: Record<string, unknown>;
       code?: unknown;
       kind?: unknown;
       title?: unknown;
@@ -882,19 +1026,41 @@ export async function registerCatalogRoutes(
     const requestId = getRequestId(request);
     const actor = request.jwtUser;
     if (
-      typeof body.outcomeId !== 'string' || !body.outcomeId ||
-      typeof body.code !== 'string' || !body.code.trim() ||
-      typeof body.title !== 'string' || !body.title.trim() ||
-      typeof body.kind !== 'string' || !(MATERIAL_KINDS as readonly string[]).includes(body.kind) ||
-      typeof body.sourceRights !== 'string' || !(SOURCE_RIGHTS_VALUES as readonly string[]).includes(body.sourceRights)
+      typeof body.outcomeId !== 'string' ||
+      !body.outcomeId ||
+      typeof body.code !== 'string' ||
+      !body.code.trim() ||
+      typeof body.title !== 'string' ||
+      !body.title.trim() ||
+      typeof body.kind !== 'string' ||
+      !(MATERIAL_KINDS as readonly string[]).includes(body.kind) ||
+      typeof body.sourceRights !== 'string' ||
+      !(SOURCE_RIGHTS_VALUES as readonly string[]).includes(body.sourceRights)
     ) {
-      return validationError(reply, 'outcomeId, kode, jenis, judul, dan hak sumber yang valid wajib diisi.', requestId);
+      return validationError(
+        reply,
+        'outcomeId, kode, jenis, judul, dan hak sumber yang valid wajib diisi.',
+        requestId,
+      );
     }
     const pool = db ? getPool(db) : undefined;
-    if (!pool) return reply.status(503).send({ error: { code: 'CATALOG_UNAVAILABLE', message: 'Penyimpanan katalog belum tersedia.', requestId } });
+    if (!pool)
+      return reply
+        .status(503)
+        .send({
+          error: {
+            code: 'CATALOG_UNAVAILABLE',
+            message: 'Penyimpanan katalog belum tersedia.',
+            requestId,
+          },
+        });
     const publish = body.publish === true;
     if (publish && !(APPROVED_SOURCE_RIGHTS as readonly string[]).includes(body.sourceRights)) {
-      return validationError(reply, 'Hak sumber harus internal, CC BY, atau CC BY-SA sebelum materi dipublikasikan.', requestId);
+      return validationError(
+        reply,
+        'Hak sumber harus internal, CC BY, atau CC BY-SA sebelum materi dipublikasikan.',
+        requestId,
+      );
     }
 
     // The outcome id is either a tenant outcome uuid or the derived official CP
@@ -911,8 +1077,8 @@ export async function registerCatalogRoutes(
     };
     if (isUuid(body.outcomeId)) {
       const parent = await pool.query(
-        `SELECT id, subject_id, phase_id, grade_id, curriculum_id, tenant_id FROM outcomes WHERE id = $1 LIMIT 1`,
-        [body.outcomeId],
+        `SELECT id, subject_id, phase_id, grade_id, curriculum_id, tenant_id FROM outcomes WHERE id = $1 AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) LIMIT 1`,
+        [body.outcomeId, actor?.workspaceId ?? null],
       );
       if (!parent.rows[0]) return notFoundError(reply, 'CP/Outcome tidak ditemukan.', requestId);
       p = parent.rows[0] as typeof p;
@@ -941,42 +1107,96 @@ export async function registerCatalogRoutes(
       }
     }
 
+    const details = body.details ?? {};
+    if (
+      typeof details !== 'object' ||
+      Array.isArray(details) ||
+      JSON.stringify(details).length > 20000
+    )
+      return validationError(reply, 'Periksa detail materi.', requestId);
+    if (details.catalogSubject || details.publicCatalog) {
+      const sid = String(details.catalogSubject);
+      const ref = resolveOfficialSubject(sid);
+      const chain = ref
+        ? await findMaterializedOfficialChain(pool, sid, actor?.workspaceId ?? null)
+        : null;
+      const valid = ref
+        ? chain?.subjectId === p.subject_id &&
+          listOfficialMaterials(String(details.catalogGrade), sid).length > 0
+        : sid === p.subject_id &&
+          (
+            await pool.query(
+              `SELECT 1 FROM grades g JOIN subjects s ON s.grade_id=g.id WHERE g.id=$1 AND s.id=$2 AND (g.id::text=$3 OR g.code='official-extension-'||$3) AND (NOT $4 OR s.code LIKE 'forma-subject-%')`,
+              [p.grade_id, sid, details.catalogGrade, details.publicCatalog === true],
+            )
+          ).rowCount;
+      if (!valid) return validationError(reply, 'Kelas, mapel dan CP tidak cocok.', requestId);
+    }
     try {
       // One transaction so a failed publish (material_versions insert or the
       // published_version update) cannot leave a half-created material behind.
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
-        const inserted = await client.query(
-          `INSERT INTO materials (outcome_id, subject_id, phase_id, grade_id, curriculum_id, tenant_id, code, kind, title, source_rights, ordering)
-           VALUES ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::uuid,$7,$8,$9,$10,0)
-           RETURNING id, title, published_version`,
-          [p.id, p.subject_id, p.phase_id, p.grade_id, p.curriculum_id, p.tenant_id, body.code.trim(), body.kind, body.title.trim(), body.sourceRights],
-        );
-        const item = inserted.rows[0] as { id: string; title: string };
+        const result = body.id
+          ? await client.query(
+              `UPDATE materials SET code=$1,kind=$2,title=$3,source_rights=$4,details=$5,current_version=current_version+1,published_version=NULL,updated_at=now()
+        WHERE id=$6 AND tenant_id=$7 AND outcome_id=$8 AND current_version=$9 AND NOT archived RETURNING *`,
+              [
+                body.code.trim(),
+                body.kind,
+                body.title.trim(),
+                body.sourceRights,
+                details,
+                body.id,
+                p.tenant_id,
+                p.id,
+                body.revision,
+              ],
+            )
+          : await client.query(
+              `INSERT INTO materials(outcome_id,subject_id,phase_id,grade_id,curriculum_id,tenant_id,code,kind,title,source_rights,ordering,details)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11) RETURNING *`,
+              [
+                p.id,
+                p.subject_id,
+                p.phase_id,
+                p.grade_id,
+                p.curriculum_id,
+                p.tenant_id,
+                body.code.trim(),
+                body.kind,
+                body.title.trim(),
+                body.sourceRights,
+                details,
+              ],
+            );
+        const item = result.rows[0];
+        if (!item) {
+          await client.query('ROLLBACK');
+          return validationError(reply, 'Materi berubah. Muat ulang.', requestId);
+        }
         if (publish) {
-          // jsonb_build_object takes variadic `any` arguments, so every
-          // parameter needs an explicit cast or Postgres cannot infer its type
-          // ("could not determine data type of parameter $2").
           await client.query(
-            `INSERT INTO material_versions (material_id, version, payload, published_by)
-             VALUES ($1::uuid, 1,
-                     jsonb_build_object(
-                       'outcome_id', $2::text, 'subject_id', $3::text, 'phase_id', $4::text,
-                       'grade_id', $5::text, 'curriculum_id', $6::text, 'code', $7::text,
-                       'kind', $8::text, 'title', $9::text, 'source_rights', $10::text, 'ordering', 0
-                     ),
-                     $11::text)`,
-            [item.id, p.id, p.subject_id, p.phase_id, p.grade_id, p.curriculum_id, body.code.trim(), body.kind, item.title, body.sourceRights, actor?.userId ?? null],
+            'INSERT INTO material_versions(material_id,version,payload,published_by) VALUES($1,$2,$3,$4)',
+            [item.id, item.current_version, item, actor?.userId ?? null],
           );
-          await client.query(
-            `UPDATE materials SET published_version = 1, current_version = 1 WHERE id = $1::uuid`,
-            [item.id],
-          );
+          await client.query('UPDATE materials SET published_version=current_version WHERE id=$1', [
+            item.id,
+          ]);
         }
         await client.query('COMMIT');
-        await auditLog(db, actor?.userId ?? 'unknown', 'catalog.material.create', 'material', item.id, { publish });
-        return reply.status(201).send({ data: { id: item.id, title: item.title, published: publish } });
+        await auditLog(
+          db,
+          actor?.userId ?? 'unknown',
+          'catalog.material.create',
+          'material',
+          item.id,
+          { publish },
+        );
+        return reply
+          .status(201)
+          .send({ data: { id: item.id, title: item.title, published: publish } });
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
         throw err;
@@ -984,7 +1204,8 @@ export async function registerCatalogRoutes(
         client.release();
       }
     } catch (err) {
-      if ((err as { code?: string }).code === '23505') return validationError(reply, 'Kode materi sudah digunakan pada CP ini.', requestId);
+      if ((err as { code?: string }).code === '23505')
+        return validationError(reply, 'Kode materi sudah digunakan pada CP ini.', requestId);
       throw err;
     }
   });
@@ -995,6 +1216,16 @@ export async function registerCatalogRoutes(
     const requestId = getRequestId(request);
     const actor = request.jwtUser;
 
+    if (db && getPool(db)) {
+      if (!isUuid(id))
+        return validationError(reply, 'Referensi resmi tidak dapat diubah.', requestId);
+      const result = await getPool(db)!.query(
+        `UPDATE grades SET published_version=$3,updated_at=now() WHERE id=$1 AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) AND code LIKE 'forma-%' RETURNING id`,
+        [id, actor?.workspaceId ?? null, null],
+      );
+      if (!result.rowCount) return notFoundError(reply, 'Data tidak tersedia.', requestId);
+      return { data: { id, archived: true } };
+    }
     const item = FALLBACK_GRADES.find((g) => g.id === id);
     if (!item) {
       return notFoundError(reply, `Grade '${id}' tidak ditemukan.`, requestId);
@@ -1016,6 +1247,16 @@ export async function registerCatalogRoutes(
       const requestId = getRequestId(request);
       const actor = request.jwtUser;
 
+      if (db && getPool(db)) {
+        if (!isUuid(id))
+          return validationError(reply, 'Referensi resmi tidak dapat diubah.', requestId);
+        const result = await getPool(db)!.query(
+          `UPDATE subjects SET published_version=$3,updated_at=now() WHERE id=$1 AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) AND code LIKE 'forma-%' RETURNING id`,
+          [id, actor?.workspaceId ?? null, null],
+        );
+        if (!result.rowCount) return notFoundError(reply, 'Data tidak tersedia.', requestId);
+        return { data: { id, archived: true } };
+      }
       const item = FALLBACK_SUBJECTS.find((s) => s.id === id);
       if (!item) {
         return notFoundError(reply, `Subject '${id}' tidak ditemukan.`, requestId);

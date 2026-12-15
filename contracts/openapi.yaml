@@ -41,6 +41,175 @@ tags:
   - name: Shares
     description: Controlled share links for assessments.
 paths:
+  /v1/school/materials:
+    get:
+      tags: [Catalog]
+      operationId: getSchoolMaterials
+      summary: getSchoolMaterials
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: history
+          in: query
+          required: false
+          schema: { type: string }
+        - name: workspaceId
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: Successful operation in the authenticated workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { type: object } }
+    post:
+      tags: [Catalog]
+      operationId: postSchoolMaterials
+      summary: postSchoolMaterials
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [save, publish, submit, approve, return, archive, star, unstar, use, curriculum] }
+                workspaceId: { type: string, format: uuid }
+                id: { type: string, format: uuid }
+                revision: { type: integer }
+                content: { type: [object, string] }
+                jobId: { type: string }
+      responses:
+        '200':
+          description: Successful operation in the authenticated workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: object }
+  /v1/admin/catalog/outcomes:
+    get:
+      tags: [Catalog]
+      operationId: getAdminCatalogOutcomes
+      summary: getAdminCatalogOutcomes
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: subjectId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Successful operation in the authenticated workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { type: object } }
+    post:
+      tags: [Catalog]
+      operationId: postAdminCatalogOutcomes
+      summary: postAdminCatalogOutcomes
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subjectId, code, text]
+      responses:
+        '200':
+          description: Successful operation in the authenticated workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: object }
+  /v1/admin/catalog/materials:
+    get:
+      tags: [Catalog]
+      operationId: getAdminCatalogMaterials
+      summary: getAdminCatalogMaterials
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: subjectId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: gradeId
+          in: query
+          required: true
+          schema: { type: string }
+        - name: curriculumVersionId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Successful operation in the authenticated workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { type: object } }
+    post:
+      tags: [Catalog]
+      operationId: postAdminCatalogMaterials
+      summary: postAdminCatalogMaterials
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [outcomeId, code, kind, title, sourceRights]
+      responses:
+        '201':
+          description: Successful operation in the authenticated workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: object }
+  /v1/admin/catalog/materials/{id}:
+    delete:
+      tags: [Catalog]
+      operationId: deleteAdminCatalogMaterials
+      summary: deleteAdminCatalogMaterials
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Successful operation in the authenticated workspace.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: object }
   /health:
     get:
       summary: Read service health

@@ -1,3 +1,4 @@
+import { teachingRoutes } from './teachingRoutes.js';
 /**
  * School Library routes — finalized assessments visible to all workspace members.
  *
@@ -28,11 +29,11 @@ export async function registerLibraryRoutes(
   options: RegisterLibraryRoutesOptions,
 ): Promise<void> {
   const { db, jwtSecret } = options;
+  teachingRoutes(app, options);
   const auth = createJwtAuthMiddleware({ secret: jwtSecret, db });
 
   // ── GET /v1/school/library ────────────────────────────────────────────────
   app.get('/v1/school/library', { preHandler: [auth] }, async (request, reply) => {
-    const requestId = getRequestId(request);
     const user = request.jwtUser!;
 
     if (!user.workspaceId) {

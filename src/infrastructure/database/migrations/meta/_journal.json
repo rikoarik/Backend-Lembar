@@ -106,6 +106,13 @@
       "when": 1797292800000,
       "tag": "0046_pin_share_version",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797292800001,
+      "tag": "0047_teaching_library",
+      "breakpoints": true
     }
   ]
 }

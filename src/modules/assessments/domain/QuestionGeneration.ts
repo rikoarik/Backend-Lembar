@@ -57,6 +57,7 @@ export interface QuestionGenerationContext {
   sourceMode: GenerationSourceMode;
   materialIds: string[];
   teacherFocus: string;
+  materialText?: string;
   exampleQuestion: string;
 }
 
@@ -77,11 +78,20 @@ export function normalizeQuestionGenerationContext(value: unknown): QuestionGene
         .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
         .slice(0, 50)
     : [];
-  const teacherFocus = typeof raw.teacherFocus === 'string' ? raw.teacherFocus.trim().slice(0, 500) : '';
+  const teacherFocus =
+    typeof raw.teacherFocus === 'string' ? raw.teacherFocus.trim().slice(0, 500) : '';
   const exampleQuestion =
     typeof raw.exampleQuestion === 'string' ? raw.exampleQuestion.trim().slice(0, 2_000) : '';
 
-  return { sourceMode, materialIds, teacherFocus, exampleQuestion };
+  const materialText =
+    typeof raw.materialText === 'string' ? raw.materialText.trim().slice(0, 16000) : '';
+  return {
+    sourceMode,
+    materialIds,
+    teacherFocus,
+    exampleQuestion,
+    ...(materialText ? { materialText } : {}),
+  };
 }
 
 export function normalizeQuestionImageGenerationSettings(
@@ -93,7 +103,8 @@ export function normalizeQuestionImageGenerationSettings(
   const mode: QuestionImageMode = raw['mode'] === 'auto' ? 'auto' : 'none';
   const style: QuestionImageStyle =
     raw['style'] === 'diagram' || raw['style'] === 'illustration' ? raw['style'] : 'auto';
-  const parsedMax = typeof raw['maxImages'] === 'number' ? raw['maxImages'] : Number(raw['maxImages']);
+  const parsedMax =
+    typeof raw['maxImages'] === 'number' ? raw['maxImages'] : Number(raw['maxImages']);
   const maxImages = Number.isFinite(parsedMax)
     ? Math.min(5, Math.max(1, Math.floor(parsedMax)))
     : DEFAULT_QUESTION_IMAGE_GENERATION.maxImages;
