@@ -1,4 +1,5 @@
 import type { FastifyRequest } from 'fastify';
+import type { UserRole } from '../../modules/auth/persistence/jwtUsersSchema.js';
 
 import type { Database } from '../../infrastructure/database/db.js';
 import { throwApiError } from '../errors/apiError.js';
@@ -18,10 +19,16 @@ export async function authenticateWithDb(
   const pool = getPool(options.db);
   if (!pool) return auth;
   const result = await pool.query(
-    'SELECT suspended_at IS NOT NULL AS suspended, session_version FROM jwt_users WHERE id = $1',
+    'SELECT suspended_at IS NOT NULL AS suspended, session_version, roles, workspace_id FROM jwt_users WHERE id = $1',
     [auth.userId],
   );
-  const row = (result.rows as Array<{ suspended: boolean | string; session_version?: number | string }>)[0];
+  const row = (result.rows as Array<{
+    suspended: boolean | string;
+    session_version?: number | string;
+    roles?: UserRole[];
+    workspace_id?: string | null;
+  }>)[0];
+  if (!row) throwApiError('invalid_token', 'Sesi tidak lagi berlaku');
   if (row && (row.suspended === true || row.suspended === 't' || row.suspended === 'true')) {
     throwApiError('account_suspended', 'Akun ditangguhkan. Hubungi administrator.');
   }
@@ -34,5 +41,6 @@ export async function authenticateWithDb(
       throwApiError('invalid_token', 'Sesi sudah berakhir. Silakan masuk kembali.');
     }
   }
-  return auth;
+  const workspaceId = row.workspace_id !== undefined ? row.workspace_id : auth.workspaceId;
+  return { ...auth, workspaceId, tenantId: workspaceId ?? auth.userId, roles: row.roles ?? auth.roles };
 }

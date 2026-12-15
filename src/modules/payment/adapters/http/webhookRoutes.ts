@@ -99,7 +99,17 @@ export async function registerWebhookRoutes(
    *   x-hub-signature    — Midtrans signature header (optional)
    *   stripe-signature   — Stripe signature header (optional)
    */
-  app.post('/v1/payment/webhook', async (request: FastifyRequest, reply: FastifyReply) => {
+  // Encapsulate the raw JSON parser to this callback route only.
+  await app.register(async (scope) => {
+    const rawBodies = new WeakMap<FastifyRequest, string>();
+    const parseJson = scope.getDefaultJsonParser('error', 'error');
+    scope.removeContentTypeParser('application/json');
+    scope.addContentTypeParser('application/json', { parseAs: 'string', bodyLimit: 262144 }, (request, body, done) => {
+      const raw = typeof body === 'string' ? body : body.toString('utf8');
+      rawBodies.set(request, raw);
+      parseJson(request, raw, done);
+    });
+    scope.post('/v1/payment/webhook', async (request: FastifyRequest, reply: FastifyReply) => {
     const gateway = request.headers['x-gateway'] as string | undefined;
     if (gateway !== 'midtrans' && gateway !== 'stripe') {
       return reply.status(400).send({
@@ -128,7 +138,10 @@ export async function registerWebhookRoutes(
       (request.headers['stripe-signature'] as string | undefined) ??
       (request.headers['x-hub-signature'] as string | undefined) ??
       ((request.body as Record<string, unknown> | null)?.['signature_key'] as string | undefined);
-    const rawBody = JSON.stringify(request.body);
+    const rawBody = rawBodies.get(request);
+    if (rawBody === undefined || !request.body || typeof request.body !== 'object' || Array.isArray(request.body)) {
+      return reply.status(400).send({ error: { code: 'INVALID_WEBHOOK_BODY', message: 'Invalid webhook JSON body.' } });
+    }
     const parsed = (request.body as Record<string, unknown>) ?? {};
 
     try {
@@ -142,6 +155,7 @@ export async function registerWebhookRoutes(
     } catch (err) {
       handleError(err, request, reply);
     }
+    });
   });
 
   /**

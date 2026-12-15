@@ -23,6 +23,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run typecheck
       - run: pnpm run build
-      - run: pnpm exec vitest run test/modules/payment
+      - run: pnpm exec vitest run test/modules/payment test/common/auth-rate-limit.test.ts test/security/hardening.test.ts test/modules/lms/durable-attempt-flow.test.ts test/modules/assessments/privateAuth.test.ts
+      - run: pnpm audit --prod --audit-level high
       - run: pnpm run openapi:validate
       - run: pnpm run openapi:breaking
