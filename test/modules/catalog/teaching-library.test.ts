@@ -68,7 +68,25 @@ it.skipIf(!process.env.DATABASE_URL)(
       expect((await teacher(path + '?history=' + row.id)).length).toBe(3);
       const base = '/v1/admin/catalog/',
         gradeId = 'official-grade-sd-mi-1';
-      const custom = await ops(base + 'grades', { label: 'Kelas 5' }, 201);
+      const term = { schoolYear: '2026/2027', semester: '1' };
+      await teacher(path, { action: 'term', content: term }, 403);
+      await admin(path, { action: 'term', content: term });
+      await admin(path, { action: 'term', content: { ...term, semester: '2' } });
+      expect(
+        (
+          await pool.query('select semester from teaching_terms where workspace_id=$1 and active', [
+            workspace,
+          ])
+        ).rows,
+      ).toEqual([{ semester: '2' }]);
+      const structure = base + 'structure';
+      await ops(structure, { action: 'save', scope: 'levels', label: 'Khusus' });
+      const level = (await ops(structure + '?scope=levels'))[0];
+      const custom = await ops(base + 'grades', { label: 'Kelas 5', jenjang: 'Khusus' }, 201);
+      await ops(structure, { action: 'remove', scope: 'levels', id: level.id }, 400);
+      expect(
+        (await ops(base + 'grades')).find((g: { id: string }) => g.id === custom.id).jenjang,
+      ).toBe('Khusus');
       const subject = await ops(
         base + 'subjects',
         { gradeId: custom.id, label: 'Mapel baru' },
@@ -110,8 +128,25 @@ it.skipIf(!process.env.DATABASE_URL)(
       ).toBe('Uji');
       await teacher(path, { id: row.id, action: 'star' });
       expect((await teacher(path))[0].favorite).toBe(true);
+      const archived = await teacher(path, { action: 'archive', id: row.id, revision: 3 });
+      expect(await teacher(path)).toEqual([]);
+      expect((await teacher(path + '?archive=1'))[0].state).toBe('archived');
+      await teacher(path, { ...archived, action: 'restore' });
+      expect((await teacher(path))[0].state).toBe('private');
       const subjectId = (await ops(base + 'subjects?gradeId=' + gradeId))[0].id;
       const cp = await ops(base + 'outcomes', { subjectId, code: randomUUID(), text: 'Capaian' });
+      const scope = gradeId + '|' + subjectId + '|kurmer-1';
+      const nodes = structure + '?scope=' + encodeURIComponent(scope);
+      await ops(structure, { scope, action: 'edit-cp', id: cp.id, code: 'CP1', label: 'Belajar' });
+      await ops(structure, { scope, action: 'archive-cp', id: cp.id });
+      await ops(structure, { scope, action: 'restore-cp', id: cp.id });
+      await ops(structure, { scope, action: 'save', label: 'Bab pertama' });
+      const first = (await ops(nodes))[0];
+      await ops(structure, { scope, action: 'save', label: 'Bab kedua' });
+      const second = (await ops(nodes))[1];
+      await ops(structure, { scope, action: 'order', ids: [second.id, first.id] });
+      expect((await ops(nodes))[0].id).toBe(second.id);
+      await ops(structure, { scope, action: 'save', label: 'Subbab', parent: first.id });
       const data = {
         title: 'Satu',
         outcomeId: cp.id,
@@ -119,6 +154,7 @@ it.skipIf(!process.env.DATABASE_URL)(
         code: randomUUID(),
         sourceRights: 'license:internal',
         details: {
+          chapterId: first.id,
           catalogGrade: gradeId,
           catalogSubject: subjectId,
           curriculum: 'kurmer-1',
@@ -127,6 +163,8 @@ it.skipIf(!process.env.DATABASE_URL)(
         },
       };
       const item = await ops(base + 'materials', data, 201);
+      await ops(structure, { scope, action: 'order-material', ids: [item.id] });
+      await ops(structure, { scope, action: 'save', id: first.id, label: 'Judul diperbarui' });
       const query =
         'materials?' + new URLSearchParams({ gradeId, subjectId, curriculumVersionId: 'kurmer-1' });
       expect((await ops(base + query))[0].status).toBe('draft');

@@ -113,6 +113,13 @@
       "when": 1797292800001,
       "tag": "0047_teaching_library",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797292800002,
+      "tag": "0048_curriculum_structure",
+      "breakpoints": true
     }
   ]
 }

@@ -1,1 +1,1 @@
-40175c31c292e844ee6deb8f9c6e79792d0aed08665aa3d6f0db92a50ab8ce5b  openapi.yaml
+503e80bdbbe9416c8d26e2a75a84dbf1f3f5d044ac952454b808f9bd1c1ec9ce  openapi.yaml

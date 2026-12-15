@@ -20,6 +20,7 @@ function getRequestId(req: FastifyRequest): string {
 }
 
 export interface RegisterLibraryRoutesOptions {
+  storage?:import('../../../../infrastructure/storage/StorageAdapter.js').StorageAdapter;
   db: Database;
   jwtSecret: string;
 }

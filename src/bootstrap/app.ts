@@ -25,6 +25,7 @@ import { registerNotificationRoutes } from '../modules/notifications/adapters/ht
 import { registerUploadRoutes } from '../modules/uploads/adapters/http/routes.js';
 import { registerSourceRoutes } from '../modules/uploads/adapters/http/sourceRoutes.js';
 import { registerUploadsAuthHook } from '../modules/uploads/adapters/http/preHandler.js';
+import {createStorageAdapter} from '../infrastructure/storage/createStorageAdapter.js';
 import { createUploadsService } from '../modules/uploads/application/createUploadsService.js';
 import type { AuthService } from '../modules/auth/application/AuthService.js';
 
@@ -361,7 +362,8 @@ export async function buildApp(
   const sourcesQueueStore = managedDb ? createSharedQueueStore(process.env) : undefined;
   // One service shared by both route modules: the intent route creates the row
   // and the content PUT writes its bytes, so they MUST see the same store.
-  const sourcesUploadsService = createUploadsService({
+  const sourceStorage=createStorageAdapter();
+  const sourcesUploadsService = createUploadsService({storage:sourceStorage,
     ...(uploadsDbForRoutes ? { db: uploadsDbForRoutes } : {}),
     maxBytes: resolveSourceUploadMaxBytes(process.env),
   });
@@ -630,7 +632,7 @@ export async function buildApp(
     });
 
     // School library (finalized assessments visible to workspace members)
-    registerLibraryRoutes(app, {
+    registerLibraryRoutes(app, {storage:sourceStorage,
       db: managedDb,
       jwtSecret: process.env.JWT_SECRET || 'dev-secret-change-in-production',
     });

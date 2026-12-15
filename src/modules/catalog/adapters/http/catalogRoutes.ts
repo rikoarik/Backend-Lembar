@@ -315,7 +315,7 @@ async function listGradesFor(
   const pool = db ? getPool(db) : undefined;
   if (pool) {
     const rows = await pool.query(
-      `SELECT id,label,CASE WHEN published_version IS NULL THEN 'archived' ELSE 'active' END AS status FROM grades
+      `SELECT id,label,coalesce((SELECT n.label FROM catalog_nodes n WHERE n.id=grades.level_node),level_label) AS jenjang,CASE WHEN published_version IS NULL THEN 'archived' ELSE 'active' END AS status FROM grades
     WHERE (tenant_id=$1 OR code LIKE 'forma-class-%') AND code NOT LIKE 'official-%' AND (published_version IS NOT NULL OR $2) ORDER BY ordering,label`,
       [
         request.jwtUser?.workspaceId ?? null,
@@ -461,10 +461,10 @@ async function listOutcomeOptions(
 ): Promise<{ id: string; label: string }[]> {
   if (isUuid(subjectId)) {
     const result = await pool.query<{ id: string; code: string; text: string }>(
-      `SELECT id, code, text FROM outcomes WHERE subject_id = $1::uuid AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) ORDER BY ordering, code`,
+      `SELECT id, code, text, archived FROM outcomes WHERE subject_id = $1::uuid AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) ORDER BY ordering, code`,
       [subjectId, workspaceId],
     );
-    return result.rows.map((row) => ({ id: row.id, label: `${row.code} — ${row.text}` }));
+    return result.rows.map((row) => ({ ...row, label: `${row.code} — ${row.text}` }));
   }
 
   const ref = resolveOfficialSubject(subjectId);
@@ -498,6 +498,168 @@ export async function registerCatalogRoutes(
   // Guard: used as preHandler array for admin routes
   const adminGuard = auth ? [auth, superadmin] : [superadmin];
 
+  app.get('/v1/admin/catalog/structure', { preHandler: adminGuard }, async (req, reply) => {
+    const pool = db && getPool(db),
+      scope = (req.query as { scope?: string }).scope;
+    if (!pool || !scope)
+      return reply.code(400).send({ error: { message: 'Pilih lingkup katalog.' } });
+    const tenant = await resolveOfficialTenant(pool, req.jwtUser?.workspaceId ?? null);
+    return {
+      data: (
+        await pool.query(
+          'SELECT id,label,parent_id AS parent FROM catalog_nodes WHERE tenant_id=$1 AND scope=$2 ORDER BY position,label',
+          [tenant, scope],
+        )
+      ).rows,
+    };
+  });
+  app.post('/v1/admin/catalog/structure', { preHandler: adminGuard }, async (req, reply) => {
+    const pool = db && getPool(db);
+    const { scope, id, parent, action, label, ids, code } = (req.body ?? {}) as Record<
+      string,
+      unknown
+    >;
+    const fail = (message: string) => validationError(reply, message, getRequestId(req));
+    if (
+      !pool ||
+      typeof scope !== 'string' ||
+      !scope ||
+      scope.length > 450 ||
+      typeof action !== 'string'
+    )
+      return fail('Pilih lingkup katalog.');
+    const tenant = await resolveOfficialTenant(pool, req.jwtUser?.workspaceId ?? null);
+    if (id !== undefined && (typeof id !== 'string' || !isUuid(id)))
+      return fail('Pilihan tidak valid.');
+    const c = await pool.connect();
+    let committed = false;
+    try {
+      await c.query('BEGIN');
+      await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [tenant + scope]);
+      if (action === 'restore') {
+        if (
+          !(
+            await c.query(
+              'UPDATE materials SET archived=false, published_version=NULL, current_version=current_version+1 WHERE id=$1 AND tenant_id=$2 AND archived RETURNING id',
+              [id, tenant],
+            )
+          ).rowCount
+        )
+          return fail('Arsip tidak ditemukan.');
+      } else if (action === 'order' || action === 'order-material') {
+        if (
+          !Array.isArray(ids) ||
+          !ids.length ||
+          ids.length > 2000 ||
+          !ids.every((v) => typeof v === 'string' && isUuid(v))
+        )
+          return fail('Urutan tidak valid.');
+        const result =
+          action === 'order'
+            ? await c.query(
+                `UPDATE catalog_nodes n SET position=u.pos FROM unnest($1::uuid[]) WITH ORDINALITY u(id,pos) WHERE n.tenant_id=$2 AND n.scope=$3 AND n.id=u.id`,
+                [ids, tenant, scope],
+              )
+            : await c.query(
+                `UPDATE materials m SET ordering=u.pos FROM unnest($1::uuid[]) WITH ORDINALITY u(id,pos) WHERE m.tenant_id=$2 AND m.id=u.id AND NOT m.archived AND concat_ws('|',details->>'catalogGrade',details->>'catalogSubject',details->>'curriculum')=$3`,
+                [ids, tenant, scope],
+              );
+        if (result.rowCount !== ids.length) return fail('Daftar berubah. Muat ulang.');
+      } else if (['edit-cp', 'archive-cp', 'restore-cp'].includes(action)) {
+        const cp = (
+          await c.query(
+            "SELECT id FROM outcomes WHERE id=$1 AND tenant_id=$2 AND code<>'CP' FOR UPDATE",
+            [id, tenant],
+          )
+        ).rows[0];
+        if (!cp) return fail('CP resmi tidak dapat diubah.');
+        if (action === 'edit-cp') {
+          if (
+            typeof code !== 'string' ||
+            !code.trim() ||
+            code.trim() === 'CP' ||
+            typeof label !== 'string' ||
+            !label.trim()
+          )
+            return fail('Lengkapi kode dan capaian.');
+          await c.query('UPDATE outcomes SET code=$2,text=$3,updated_at=now() WHERE id=$1', [
+            id,
+            code.trim(),
+            label.trim(),
+          ]);
+        } else {
+          if (
+            action === 'archive-cp' &&
+            (
+              await c.query(
+                'SELECT 1 FROM materials WHERE outcome_id=$1 AND NOT archived LIMIT 1',
+                [id],
+              )
+            ).rowCount
+          )
+            return fail('Arsipkan materi terkait lebih dulu.');
+          await c.query('UPDATE outcomes SET archived=$2 WHERE id=$1', [
+            id,
+            action === 'archive-cp',
+          ]);
+        }
+      } else if (action === 'remove') {
+        const removed = await c.query(
+          `DELETE FROM catalog_nodes n WHERE tenant_id=$1 AND scope=$2 AND id=$3 AND NOT EXISTS(SELECT 1 FROM catalog_nodes WHERE parent_id=n.id) AND NOT EXISTS(SELECT 1 FROM grades WHERE level_node=n.id) AND NOT EXISTS(SELECT 1 FROM materials WHERE details->>'chapterId'=n.id::text OR details->>'subchapterId'=n.id::text)`,
+          [tenant, scope, id],
+        );
+        if (!removed.rowCount) return fail('Masih dipakai. Pindahkan data terkait lebih dulu.');
+      } else if (
+        action === 'save' &&
+        typeof label === 'string' &&
+        label.trim() &&
+        label.trim().length <= 120
+      ) {
+        if (id) {
+          const changed = await c.query(
+            'UPDATE catalog_nodes SET label=$4 WHERE tenant_id=$1 AND scope=$2 AND id=$3 RETURNING id',
+            [tenant, scope, id, label.trim()],
+          );
+          if (!changed.rowCount) return fail('Pilihan sudah berubah.');
+          await c.query(
+            `UPDATE materials SET details=jsonb_set(details,CASE WHEN details->>'chapterId'=$1 THEN '{chapter}'::text[] ELSE '{subchapter}'::text[] END,to_jsonb($2::text)) WHERE tenant_id=$3 AND (details->>'chapterId'=$1 OR details->>'subchapterId'=$1)`,
+            [id, label.trim(), tenant],
+          );
+        } else {
+          if (
+            parent &&
+            (scope === 'levels' ||
+              typeof parent !== 'string' ||
+              !isUuid(parent) ||
+              !(
+                await c.query(
+                  'SELECT 1 FROM catalog_nodes WHERE id=$1 AND tenant_id=$2 AND scope=$3 AND parent_id IS NULL',
+                  [parent, tenant, scope],
+                )
+              ).rowCount)
+          )
+            return fail('Pilih bab induk yang sesuai.');
+          await c.query(
+            'INSERT INTO catalog_nodes(tenant_id,scope,parent_id,label,position) SELECT $1,$2,$3,$4,coalesce(max(position),0)+1 FROM catalog_nodes WHERE tenant_id=$1 AND scope=$2',
+            [tenant, scope, parent || null, label.trim()],
+          );
+        }
+      } else return fail('Nama atau tindakan tidak valid.');
+      await c.query('COMMIT');
+      committed = true;
+      return { data: { ok: true } };
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505')
+        return fail('Nama atau kode sudah dipakai.');
+      throw error;
+    } finally {
+      try {
+        if (!committed) await c.query('ROLLBACK');
+      } finally {
+        c.release();
+      }
+    }
+  });
   // ── Public read endpoints ──────────────────────────────────────────────────
 
   app.get('/v1/catalog/curricula', async (_request, reply) => {
@@ -584,7 +746,7 @@ export async function registerCatalogRoutes(
       if (!official.length) return { data: [] };
       const rows = await catalogPool.query(
         `SELECT id,title AS label,outcome_id AS "outcomeId",details,'active' AS status FROM materials
-       WHERE published_version IS NOT NULL AND NOT archived AND details->>'catalogSubject'=$1 AND details->>'catalogGrade'=$2 AND details->>'curriculum'=$3 AND (details->>'publicCatalog'='true' OR tenant_id=$4)`,
+       WHERE published_version IS NOT NULL AND NOT archived AND details->>'catalogSubject'=$1 AND details->>'catalogGrade'=$2 AND details->>'curriculum'=$3 AND (details->>'publicCatalog'='true' OR tenant_id=$4) ORDER BY ordering,title`,
         [q.subjectId, q.gradeId, q.curriculumVersionId, request.jwtUser?.workspaceId ?? null],
       );
       return { data: [...official, ...rows.rows] };
@@ -592,7 +754,7 @@ export async function registerCatalogRoutes(
     if (catalogPool && isUuid(q.subjectId)) {
       const rows = await catalogPool.query(
         `SELECT m.id,m.title AS label,m.outcome_id AS "outcomeId",m.details,'active' AS status FROM materials m JOIN subjects s ON s.id=m.subject_id JOIN grades g ON g.id=s.grade_id
-      WHERE s.id=$1 AND (g.id::text=$2 OR g.code='official-extension-'||$2) AND (m.tenant_id=$3 OR (s.code LIKE 'forma-subject-%' AND m.details->>'publicCatalog'='true')) AND COALESCE(m.details->>'curriculum',$4)=$4 AND m.published_version IS NOT NULL AND NOT m.archived AND s.published_version IS NOT NULL AND g.published_version IS NOT NULL`,
+      WHERE s.id=$1 AND (g.id::text=$2 OR g.code='official-extension-'||$2) AND (m.tenant_id=$3 OR (s.code LIKE 'forma-subject-%' AND m.details->>'publicCatalog'='true')) AND COALESCE(m.details->>'curriculum',$4)=$4 AND m.published_version IS NOT NULL AND NOT m.archived AND s.published_version IS NOT NULL AND g.published_version IS NOT NULL ORDER BY m.ordering,m.title`,
         [q.subjectId, q.gradeId, request.jwtUser?.workspaceId ?? null, q.curriculumVersionId],
       );
       return { data: rows.rows };
@@ -772,9 +934,27 @@ export async function registerCatalogRoutes(
           [tenant],
         )
       ).rows[0];
+      const level = (body as { jenjang?: string }).jenjang;
+      const custom =
+        typeof level === 'string'
+          ? (
+              await pool.query(
+                "SELECT id FROM catalog_nodes WHERE tenant_id=$1 AND scope='levels' AND label=$2",
+                [tenant, level],
+              )
+            ).rows[0]
+          : null;
       const item = await pool.query(
-        'INSERT INTO grades(curriculum_id,tenant_id,code,label,ordering,published_version) VALUES($1,$2,$3,$4,999,$5) RETURNING id,label',
-        [cur.id, tenant, 'forma-class-' + randomUUID(), label, status === 'active' ? 1 : null],
+        'INSERT INTO grades(curriculum_id,tenant_id,code,label,ordering,published_version,level_node,level_label) VALUES($1,$2,$3,$4,999,$5,$6,$7) RETURNING id,label',
+        [
+          cur.id,
+          tenant,
+          'forma-class-' + randomUUID(),
+          label,
+          status === 'active' ? 1 : null,
+          custom?.id ?? null,
+          level ?? null,
+        ],
       );
       return reply.code(201).send({ data: { ...item.rows[0], status } });
     }
@@ -925,15 +1105,16 @@ export async function registerCatalogRoutes(
     if (pool && isUuid(sid)) {
       const rows = await pool.query(
         `SELECT id,title AS label,code,kind,source_rights AS "sourceRights",outcome_id AS "outcomeId",details,current_version AS revision,
-       CASE WHEN published_version IS NULL THEN 'draft' ELSE 'active' END AS status
-       FROM materials WHERE tenant_id=COALESCE($1::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) AND subject_id=$2 AND (grade_id::text=$3 OR grade_id IN (SELECT id FROM grades WHERE code='official-extension-'||$3)) AND NOT archived
-       AND COALESCE(details->>'catalogGrade',$4)=$4 AND COALESCE(details->>'curriculum',$5)=$5 ORDER BY updated_at DESC`,
+       CASE WHEN archived THEN 'archived' WHEN published_version IS NULL THEN 'draft' ELSE 'active' END AS status
+       FROM materials WHERE tenant_id=COALESCE($1::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) AND subject_id=$2 AND (grade_id::text=$3 OR grade_id IN (SELECT id FROM grades WHERE code='official-extension-'||$3)) AND (NOT archived OR $6)
+       AND COALESCE(details->>'catalogGrade',$4)=$4 AND COALESCE(details->>'curriculum',$5)=$5 ORDER BY ordering,updated_at DESC`,
         [
           chain?.tenantId ?? tenantId,
           sid,
           chain?.gradeId ?? q.gradeId,
           q.gradeId,
           q.curriculumVersionId,
+          (request.query as { archive?: string }).archive === '1',
         ],
       );
       if (rows.rows.length)
@@ -1003,11 +1184,9 @@ export async function registerCatalogRoutes(
         },
       });
     }
-    return reply
-      .status(200)
-      .send({
-        data: await listOutcomeOptions(pool, subjectId, request.jwtUser?.workspaceId ?? null),
-      });
+    return reply.status(200).send({
+      data: await listOutcomeOptions(pool, subjectId, request.jwtUser?.workspaceId ?? null),
+    });
   });
 
   // POST /v1/admin/catalog/materials — trusted parent linkage is derived from outcome.
@@ -1045,15 +1224,13 @@ export async function registerCatalogRoutes(
     }
     const pool = db ? getPool(db) : undefined;
     if (!pool)
-      return reply
-        .status(503)
-        .send({
-          error: {
-            code: 'CATALOG_UNAVAILABLE',
-            message: 'Penyimpanan katalog belum tersedia.',
-            requestId,
-          },
-        });
+      return reply.status(503).send({
+        error: {
+          code: 'CATALOG_UNAVAILABLE',
+          message: 'Penyimpanan katalog belum tersedia.',
+          requestId,
+        },
+      });
     const publish = body.publish === true;
     if (publish && !(APPROVED_SOURCE_RIGHTS as readonly string[]).includes(body.sourceRights)) {
       return validationError(
@@ -1077,7 +1254,7 @@ export async function registerCatalogRoutes(
     };
     if (isUuid(body.outcomeId)) {
       const parent = await pool.query(
-        `SELECT id, subject_id, phase_id, grade_id, curriculum_id, tenant_id FROM outcomes WHERE id = $1 AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) LIMIT 1`,
+        `SELECT id, subject_id, phase_id, grade_id, curriculum_id, tenant_id FROM outcomes WHERE id = $1 AND NOT archived AND tenant_id=COALESCE($2::uuid,(SELECT id FROM tenants WHERE slug='official-kemendikdasmen')) LIMIT 1`,
         [body.outcomeId, actor?.workspaceId ?? null],
       );
       if (!parent.rows[0]) return notFoundError(reply, 'CP/Outcome tidak ditemukan.', requestId);
@@ -1114,6 +1291,19 @@ export async function registerCatalogRoutes(
       JSON.stringify(details).length > 20000
     )
       return validationError(reply, 'Periksa detail materi.', requestId);
+    if (details.chapterId || details.subchapterId) {
+      const scope = [details.catalogGrade, details.catalogSubject, details.curriculum].join('|');
+      const node = (
+        await pool.query(
+          `SELECT n.label AS chapter,sub.label AS subchapter FROM catalog_nodes n LEFT JOIN catalog_nodes sub ON sub.parent_id=n.id AND sub.id::text=$4 WHERE n.scope=$1 AND n.tenant_id=$2 AND n.id::text=$3 AND n.parent_id IS NULL`,
+          [scope, p.tenant_id, details.chapterId, details.subchapterId || null],
+        )
+      ).rows[0];
+      if (!node || (details.subchapterId && !node.subchapter))
+        return validationError(reply, 'Bab dan subbab tidak sesuai.', requestId);
+      details.chapter = node.chapter;
+      details.subchapter = node.subchapter || '';
+    }
     if (details.catalogSubject || details.publicCatalog) {
       const sid = String(details.catalogSubject);
       const ref = resolveOfficialSubject(sid);
