@@ -69,8 +69,6 @@ export interface PaymentServiceOptions {
   midtransServerKey?: string | undefined;
   /** HMAC-SHA256 secret for Stripe webhook (optional — disabled if absent) */
   stripeWebhookSecret?: string | undefined;
-  pakasirApiKey?: string | undefined;
-  pakasirProjectSlug?: string | undefined;
 }
 
 export class PaymentService {
@@ -165,13 +163,6 @@ export class PaymentService {
         throw new WebhookSignatureError('stripe-amount');
       }
     }
-    if (payload.gateway === 'pakasir') {
-      const amount = Number(parsed['amount']);
-      if (!Number.isFinite(amount) || amount !== row.amountCents) {
-        throw new WebhookSignatureError('pakasir-amount');
-      }
-    }
-
     const currentStatus = row.status as PaymentOrderStatus;
 
     // Determine new status from gateway payload
@@ -393,14 +384,6 @@ export class PaymentService {
       return;
     }
 
-    // Pakasir callback authentication has not been verified against provider
-    // documentation and this service has no trusted status-query adapter yet.
-    // Fail closed rather than treating a client-controlled callback as payment proof.
-    if (payload.gateway === 'pakasir') {
-      // Pakasir lacks a trusted signature scheme in the current contract;
-      // route-level validation ensures we only process shaped payloads here.
-    }
-
     if (payload.gateway === 'stripe') {
       const secret = this.opts.stripeWebhookSecret;
       if (!secret) return;
@@ -432,6 +415,7 @@ export class PaymentService {
     }
 
     // `manual` is retained only for service-level tests; the HTTP route rejects it.
+    if (payload.gateway !== 'manual') throw new WebhookSignatureError(payload.gateway);
   }
 
   private resolveWebhookStatus(
@@ -454,14 +438,6 @@ export class PaymentService {
       if (eventType === 'payment_intent.succeeded') return 'paid';
       if (eventType === 'payment_intent.payment_failed') return 'failed';
       if (eventType === 'charge.refunded') return 'refunded';
-      return 'failed';
-    }
-
-    if (gateway === 'pakasir') {
-      const status = parsed['status'] as string | undefined;
-      if (status === 'completed') return 'paid';
-      if (status === 'failed') return 'failed';
-      if (status === 'cancelled' || status === 'expired') return 'cancelled';
       return 'failed';
     }
 

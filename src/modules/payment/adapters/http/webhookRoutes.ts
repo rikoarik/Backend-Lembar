@@ -1,13 +1,12 @@
 /**
  * Payment webhook HTTP routes (B6-02).
  *
- * POST /v1/payment/webhook        — receive gateway callbacks (Midtrans/Stripe/manual)
+ * POST /v1/payment/webhook        — receive gateway callbacks (Midtrans/Stripe)
  * POST /v1/payment/orders         — create a new payment order (idempotent)
  * GET  /v1/payment/orders         — list orders for a workspace
  * GET  /v1/payment/orders/:id/events — audit log for an order
  */
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { request as httpsRequest } from 'node:https';
 
 import type { PaymentService } from '../../application/PaymentService.js';
 import type { Database } from '../../../../infrastructure/database/db.js';
@@ -93,17 +92,16 @@ export async function registerWebhookRoutes(
   /**
    * POST /v1/payment/webhook
    *
-   * Receives payment gateway callbacks. Supports Midtrans, Stripe, and
-   * a 'manual' gateway for test/admin use.
+   * Receives payment gateway callbacks from Midtrans and Stripe.
    *
    * Headers:
-   *   x-gateway          — 'midtrans' | 'stripe' | 'manual' (default: 'manual')
+   *   x-gateway          — 'midtrans' | 'stripe'
    *   x-hub-signature    — Midtrans signature header (optional)
    *   stripe-signature   — Stripe signature header (optional)
    */
   app.post('/v1/payment/webhook', async (request: FastifyRequest, reply: FastifyReply) => {
     const gateway = request.headers['x-gateway'] as string | undefined;
-    if (gateway !== 'midtrans' && gateway !== 'stripe' && gateway !== 'pakasir') {
+    if (gateway !== 'midtrans' && gateway !== 'stripe') {
       return reply.status(400).send({
         error: {
           code: 'PAYMENT_GATEWAY_INVALID',
@@ -115,8 +113,7 @@ export async function registerWebhookRoutes(
     }
     if (
       (gateway === 'midtrans' && !process.env['MIDTRANS_SERVER_KEY']) ||
-      (gateway === 'stripe' && !process.env['STRIPE_WEBHOOK_SECRET']) ||
-      (gateway === 'pakasir' && !process.env['PAKASIR_API_KEY'])
+      (gateway === 'stripe' && !process.env['STRIPE_WEBHOOK_SECRET'])
     ) {
       return reply.status(503).send({
         error: {
@@ -135,35 +132,6 @@ export async function registerWebhookRoutes(
     const parsed = (request.body as Record<string, unknown>) ?? {};
 
     try {
-      if (gateway === 'pakasir') {
-        const transaction = (parsed['transaction'] as Record<string, unknown> | undefined) ?? parsed;
-        const amount = Number(transaction['amount'] ?? parsed['amount']);
-        const orderId =
-          (transaction['order_id'] as string | undefined) ?? (parsed['order_id'] as string | undefined);
-        const status = (transaction['status'] as string | undefined) ?? (parsed['status'] as string | undefined);
-        const project = (transaction['project'] as string | undefined) ?? (parsed['project'] as string | undefined);
-        const completedAt =
-          (transaction['completed_at'] as string | undefined) ??
-          (parsed['completed_at'] as string | undefined) ??
-          null;
-        if (!Number.isFinite(amount) || amount <= 0 || !orderId || !status || !project) {
-          return reply.status(400).send({
-            error: {
-              code: 'VALIDATION_FAILED',
-              message: 'Payload Pakasir tidak valid.',
-              requestId: getRequestId(request),
-              retryable: false,
-            },
-          });
-        }
-        const result = await paymentService.handleWebhook({
-          rawBody,
-          parsed: { ...parsed, order_id: orderId, amount, status, project, completed_at: completedAt },
-          signature,
-          gateway,
-        });
-        return reply.status(200).send({ data: result });
-      }
       const result = await paymentService.handleWebhook({
         rawBody,
         parsed,
@@ -340,107 +308,4 @@ export async function registerWebhookRoutes(
       }
     },
   );
-
-  app.post('/v1/payment/pakasir/create-order', { preHandler: [auth] }, async (request, reply) => {
-    const requestId = getRequestId(request);
-    const workspaceId = request.jwtUser?.workspaceId;
-    const body = request.body as Record<string, unknown>;
-    const orderId = body['orderId'];
-    const toPlan = body['toPlan'];
-    const apiKey = process.env['PAKASIR_API_KEY'];
-    const slug = process.env['PAKASIR_PROJECT_SLUG'];
-    if (
-      !workspaceId ||
-      typeof orderId !== 'string' ||
-      !orderId ||
-      (toPlan !== 'pro' && toPlan !== 'plus')
-    ) {
-      return reply.status(400).send({
-        error: {
-          code: 'VALIDATION_FAILED',
-          message: 'orderId dan toPlan tidak valid.',
-          requestId,
-          retryable: false,
-        },
-      });
-    }
-    if (!apiKey || !slug) {
-      return reply.status(503).send({
-        error: {
-          code: 'PAYMENT_NOT_CONFIGURED',
-          message: 'Gateway pembayaran belum dikonfigurasi.',
-          requestId,
-          retryable: false,
-        },
-      });
-    }
-    // Amount is always derived server-side from catalog; client-supplied amountCents is ignored.
-    const planCatalog = await options.catalog?.find(toPlan);
-    const serverAmount = planCatalog?.priceAmount;
-    if (!Number.isInteger(serverAmount) || (serverAmount ?? 0) <= 0) {
-      return reply.status(503).send({
-        error: {
-          code: 'PAYMENT_NOT_CONFIGURED',
-          message: `Harga ${toPlan === 'plus' ? 'Plus' : 'Pro'} belum dikonfigurasi di katalog.`,
-          requestId,
-          retryable: false,
-        },
-      });
-    }
-    try {
-      await paymentService.createOrder({
-        tenantId: workspaceId,
-        workspaceId,
-        idempotencyKey: `${workspaceId}:${orderId}`,
-        externalOrderId: orderId,
-        toPlan,
-        amountCents: serverAmount!,
-        currency: 'IDR',
-      });
-      const amount = serverAmount!;
-      const pakasirPayload = await new Promise<Record<string, unknown>>((resolve, reject) => {
-        const pakasirRequest = httpsRequest(
-          'https://app.pakasir.com/api/transactioncreate/qris',
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-          },
-          (response) => {
-            const chunks: Buffer[] = [];
-            response.on('data', (chunk: Buffer) => chunks.push(chunk));
-            response.on('end', () => {
-              if (!response.statusCode || response.statusCode >= 300) {
-                reject(new Error(`Pakasir returned HTTP ${response.statusCode ?? 0}`));
-                return;
-              }
-              try {
-                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
-              } catch {
-                reject(new Error('Pakasir returned invalid JSON'));
-              }
-            });
-          },
-        );
-        pakasirRequest.on('error', reject);
-        pakasirRequest.end(
-          JSON.stringify({ project: slug, order_id: orderId, amount, api_key: apiKey }),
-        );
-      });
-      const payment = pakasirPayload['payment'] as Record<string, unknown> | undefined;
-      const qrString = payment?.['payment_number'];
-      const totalPayment = Number(payment?.['total_payment']);
-      const expiredAt = payment?.['expired_at'];
-      if (typeof qrString !== 'string' || !qrString) throw new Error('Pakasir QR payload missing');
-      const paymentUrl = `https://app.pakasir.com/pay/${encodeURIComponent(slug)}/${amount}?order_id=${encodeURIComponent(orderId)}&qris_only=1`;
-      return reply.status(201).send({
-        paymentUrl,
-        qrString,
-        amount,
-        totalPayment: Number.isFinite(totalPayment) ? totalPayment : amount,
-        expiredAt: typeof expiredAt === 'string' ? expiredAt : null,
-      });
-    } catch (err) {
-      handleError(err, request, reply);
-    }
-  });
 }
