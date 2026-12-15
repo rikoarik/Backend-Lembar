@@ -29,6 +29,10 @@ export function rateLimit(
   }
   compact(attempts, now);
   const key = `${scope}:${request.ip}`;
+  if (!attempts.has(key) && attempts.size >= 50_000) {
+    void reply.header('Retry-After', '60');
+    throwApiError('rate_limited', 'Terlalu banyak percobaan. Coba lagi nanti.', 429);
+  }
   const current = attempts.get(key);
   const entry = !current || current.resetAt <= now ? { count: 1, resetAt: now + windowMs } : { ...current, count: current.count + 1 };
   attempts.set(key, entry);
@@ -46,10 +50,11 @@ export function clearRateLimit(request: FastifyRequest, scope: string): void {
 // ponytail: limiter is process-local; move counters to Redis before running multiple API replicas.
 export async function verifyTurnstile(request: FastifyRequest, token: unknown): Promise<void> {
   const secret = process.env['TURNSTILE_SECRET_KEY'];
-  if (!secret || process.env['TURNSTILE_ENFORCED'] !== 'true') return;
+  if (process.env['TURNSTILE_ENFORCED'] !== 'true') return;
+  if (!secret?.trim()) throwApiError('forbidden', 'Verifikasi keamanan belum dikonfigurasi.', 503);
   if (typeof token !== 'string' || !token) throwApiError('captcha_required', 'Verifikasi keamanan diperlukan.', 400);
   const body = new URLSearchParams({ secret, response: token, remoteip: request.ip });
-  const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body });
+  const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body, signal: AbortSignal.timeout(5000), redirect: 'error' });
   const result = await response.json() as { success?: boolean };
-  if (!result.success) throwApiError('captcha_invalid', 'Verifikasi keamanan gagal.', 400);
+  if (!response.ok || !result.success) throwApiError('captcha_invalid', 'Verifikasi keamanan gagal.', 400);
 }

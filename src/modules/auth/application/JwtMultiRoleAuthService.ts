@@ -211,6 +211,9 @@ export class JwtMultiRoleAuthService {
       if (user.suspendedAt) {
         throwApiError('account_suspended', 'Akun ditangguhkan. Hubungi administrator.');
       }
+      if (Number(user.sessionVersion) !== payload.sv) {
+        throwApiError('invalid_token', 'Sesi sudah berakhir. Silakan masuk kembali.');
+      }
 
       return {
         id: user.id,

@@ -4,6 +4,8 @@ import type { Server, IncomingMessage, ServerResponse } from 'node:http';
 import { installErrorHandler, registerErrorHandlers } from './errorHandlers.js';
 import { registerRequestId } from '../common/middleware/request-id.js';
 import { parseDatabaseEnv } from '../config/database.env.js';
+import { assertHostedSecurity, isHostedRuntime } from '../config/security.env.js';
+import { safeRequestUrl } from '../common/security/safeOutput.js';
 import { parseQueueEnv } from '../config/queue.env.js';
 import { resolveSourceUploadMaxBytes } from '../config/uploads.env.js';
 import {
@@ -178,6 +180,7 @@ const DEFAULT_SERVICE_VERSION = '0.0.0-b001';
 export async function buildApp(
   options: BuildAppOptions = {},
 ): Promise<FastifyInstance<Server, IncomingMessage, ServerResponse>> {
+  assertHostedSecurity(process.env);
   const app: FastifyInstance<Server, IncomingMessage, ServerResponse> = Fastify({
     trustProxy: '127.0.0.1',
     logger:
@@ -188,7 +191,7 @@ export async function buildApp(
             serializers: {
               req: (req) => ({
                 method: req.method,
-                url: req.url,
+                url: safeRequestUrl(req.url),
                 requestId: (req as { requestId?: string }).requestId ?? null,
                 redacted: true,
               }),
@@ -704,7 +707,8 @@ function resolveManagedAuthDb(options: BuildAppOptions): Database | null {
       poolMax: env.poolMax,
       ssl: env.sslMode === 'require',
     });
-  } catch {
+  } catch (error) {
+    if (isHostedRuntime() || ['true', '1'].includes(process.env.DATABASE_REQUIRED ?? '')) throw error;
     return null;
   }
 }
