@@ -77,7 +77,7 @@ interface SubmitViaStoreResult {
  * contract the legacy `QueueSpike` exposes (same fingerprint → same job,
  * different fingerprint → 409).
  */
-async function submitToSharedStore(
+export async function submitToSharedStore(
   store: QueueStore,
   input: SubmitViaStoreInput,
 ): Promise<SubmitViaStoreResult> {

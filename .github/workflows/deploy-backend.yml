@@ -48,6 +48,7 @@ jobs:
             git checkout -B dev "${TARGET_SHA}"
             pnpm install --frozen-lockfile
             pnpm run build
+            node --env-file=.env scripts/deploy-share-version.mjs
             pm2 restart lembar-api lembar-worker --update-env
             # pm2 restart returns before the server is listening, so poll
             # instead of curl-ing once and failing on connection refused.

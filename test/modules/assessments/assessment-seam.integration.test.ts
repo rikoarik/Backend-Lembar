@@ -1,3 +1,6 @@
+import { InMemoryAdapter } from '../../../src/infrastructure/storage/InMemoryAdapter.js';
+import { ExportPdfHandler } from '../../../src/infrastructure/queue/handlers/ExportPdfHandler.js';
+import { PrintService } from '../../../src/modules/assessments/application/PrintService.js';
 /**
  * Integration coverage for the assessment seam.
  *
@@ -314,6 +317,128 @@ describe.skipIf(!HAS_DB)('assessment seam — API and worker share one Postgres 
     );
     return { assessmentId, versionId };
   }
+
+  it('supports the five original assessment endpoints using real workspace, review and queue stores', async () => {
+    const app = await buildApiApp();
+    const headers = {
+      authorization: 'Bearer ' + signToken(userId, workspaceId),
+      'x-workspace-id': workspaceId,
+      'idempotency-key': randomUUID(),
+      'x-csrf-token': randomUUID(),
+    };
+    const root = '/v1/assessments';
+    const body = {
+      sourceMode: 'catalog',
+      curriculumVersionId: 'cv-1',
+      gradeId: 'g-7',
+      subjectId: 'math',
+      materialIds: ['m1'],
+      difficulty: 'mixed',
+      questionCount: 5,
+      assessmentType: 'practice',
+      reviewMode: 'detail',
+    };
+    const create = () => app.inject({ method: 'POST', url: root, headers, payload: body });
+    const created = await create();
+    expect(created.statusCode, created.body).toBe(201);
+    const { assessmentId, jobId } = created.json().data;
+    expect((await create()).json().data).toEqual(created.json().data);
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: root,
+          headers,
+          payload: { ...body, questionCount: 6 },
+        })
+      ).statusCode,
+    ).toBe(409);
+    const item = root + '/' + assessmentId;
+    const list = await app.inject({ method: 'GET', url: root, headers });
+    expect(list.json().data[0]).toMatchObject({ id: assessmentId, status: 'generating' });
+    expect(list.json().page.hasMore).toBe(false);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: item,
+          headers: { ...headers, 'x-workspace-id': randomUUID() },
+        })
+      ).statusCode,
+    ).toBe(403);
+    const finalize = () => app.inject({ method: 'POST', url: item + '/finalize', headers });
+    const exportPdf = () =>
+      app.inject({
+        method: 'POST',
+        url: item + '/exports',
+        headers,
+        payload: { format: 'pdf', includeAnswerKey: false },
+      });
+    expect((await finalize()).statusCode).toBe(409);
+    expect((await exportPdf()).statusCode).toBe(409);
+    const queue = new PostgresQueueStore(db);
+    const job = await queue.getJob(jobId);
+    expect(job?.kind).toBe('assessment_generation');
+    const store = new PostgresAssessmentsStore(db);
+    const reviews = new PostgresQuestionReviewStore(db);
+    const handler = buildWorkerHandler({
+      assessmentsStore: store,
+      generationStore: new PostgresQuestionGenerationStore(getPool(db)!),
+      reviewStore: reviews,
+    });
+    const ctx = {
+      jobId,
+      workspaceId,
+      actorId: userId,
+      attempt: 1,
+      signal: new AbortController().signal,
+      payload: job!.payload,
+    };
+    expect((await handler.handle(ctx)).status).toBe('success');
+    const detail = await app.inject({ method: 'GET', url: item, headers });
+    expect(detail.json().data).toMatchObject({
+      id: assessmentId,
+      status: 'review',
+      questionCount: 5,
+      reviewedCount: 0,
+    });
+    expect((await finalize()).statusCode).toBe(409);
+    const versionId = String(ctx.payload.assessmentVersionId);
+    const questions = await reviews.listByAssessmentVersion(workspaceId, versionId);
+    const accept = await app.inject({
+      method: 'POST',
+      url:
+        '/v1/workspaces/' +
+        workspaceId +
+        '/assessments/' +
+        assessmentId +
+        '/versions/' +
+        versionId +
+        '/bulk-accept',
+      headers,
+      payload: { questionIds: questions.map((q) => q.id) },
+    });
+    expect(accept.statusCode, accept.body).toBe(200);
+    const final = await finalize();
+    expect(final.json().data).toMatchObject({ status: 'final', reviewedCount: 5 });
+    const exported = await exportPdf();
+    expect(exported.statusCode, exported.body).toBe(202);
+    const pdfJob = await queue.getJob(exported.json().data.jobId);
+    expect(pdfJob?.payload).toMatchObject({
+      assessmentVersionId: versionId,
+      includeAnswerKey: false,
+    });
+    const storage = new InMemoryAdapter();
+    const worker = new ExportPdfHandler(undefined, {
+      print: new PrintService({ assessmentsStore: store, reviewStore: reviews }),
+      storage,
+    });
+    expect(
+      (await worker.handle({ ...ctx, jobId: pdfJob!.id, payload: pdfJob!.payload })).status,
+    ).toBe('success');
+    const pdf = await storage.getObject('exports/' + pdfJob!.id + '.pdf');
+    expect(pdf.body.subarray(0, 4).toString()).toBe('%PDF');
+  });
 
   it('keeps reviewed text, options, IDs and key consistent across print, share, autosave, grading and CSV', async () => {
     clearMockFixtures();

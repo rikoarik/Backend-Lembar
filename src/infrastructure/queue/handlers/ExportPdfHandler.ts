@@ -5,6 +5,9 @@
  * In development/CI the StubHtmlToPdfAdapter is used; in production the adapter
  * is selected via the PDF_RENDERER env var (see createRenderAdapter).
  */
+import type { PrintService } from '../../../modules/assessments/application/PrintService.js';
+import { renderAssessmentPdf } from '../../../modules/assessments/application/PdfDocumentRenderer.js';
+import type { StorageAdapter } from '../../storage/StorageAdapter.js';
 import type { JobHandler, JobContext, JobResult } from '../domain/JobHandler.js';
 import type { RenderAdapter } from '../../pdf/RenderAdapter.js';
 import { createRenderAdapter } from '../../pdf/createRenderAdapter.js';
@@ -14,7 +17,10 @@ export class ExportPdfHandler implements JobHandler {
 
   private readonly renderer: RenderAdapter;
 
-  constructor(renderer: RenderAdapter = createRenderAdapter()) {
+  constructor(
+    renderer: RenderAdapter = createRenderAdapter(),
+    private readonly services?: { print: PrintService; storage: StorageAdapter },
+  ) {
     this.renderer = renderer;
   }
 
@@ -30,7 +36,39 @@ export class ExportPdfHandler implements JobHandler {
     );
 
     try {
-      // ponytail: HTML is minimal placeholder; real template lands when assessment data layer is wired
+      if (this.services) {
+        if (typeof payload.assessmentId !== 'string') throw new Error('Missing assessment');
+        const doc = await this.services.print.buildPrintDocument(
+          context.workspaceId,
+          payload.assessmentId,
+          context.jobId,
+          typeof payload.assessmentVersionId === 'string' ? payload.assessmentVersionId : undefined,
+        );
+        const copy = payload.includeAnswerKey === false ? 'student' : 'teacher';
+        if (payload.includeExplanation !== true) {
+          doc.questions = doc.questions.map((q) => ({ ...q, explanation: '' }));
+        }
+        const bytes = await renderAssessmentPdf(doc, copy);
+        if (signal.aborted)
+          return { status: 'failure', error: { code: 'CANCELLED', message: 'Job was cancelled' } };
+        const stored = await this.services.storage.putObject({
+          key: 'exports/' + context.jobId + '.pdf',
+          contentType: 'application/pdf',
+          body: bytes,
+        });
+        return {
+          status: 'success',
+          output: {
+            assessmentId: doc.meta.assessmentId,
+            exportId: context.jobId,
+            format: 'pdf',
+            mediaType: 'application/pdf',
+            sizeBytes: stored.byteSize,
+            checksumSha256: stored.checksumSha256,
+          },
+        };
+      }
+      // Standalone renderer smoke tests have no database or storage.
       const html = `<html><body><h1>Assessment ${String(payload.assessmentId)}</h1></body></html>`;
       const artifact = await this.renderer.renderPdf(html, { pageFormat: 'A4' });
 

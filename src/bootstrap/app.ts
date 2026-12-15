@@ -54,6 +54,7 @@ import { registerSubscriptionRoutes } from '../modules/payment/adapters/http/sub
 import { AssessmentService } from '../modules/assessments/application/AssessmentService.js';
 import { InMemoryAssessmentsStore } from '../modules/assessments/persistence/InMemoryAssessmentsStore.js';
 import { PostgresAssessmentsStore } from '../modules/assessments/persistence/PostgresAssessmentsStore.js';
+import { registerLegacyAssessmentRoutes } from '../modules/assessments/adapters/http/legacyAssessmentRoutes.js';
 import { registerAssessmentRoutes } from '../modules/assessments/adapters/http/routes.js';
 import { InMemorySourceUploadsStore } from '../modules/uploads/persistence/InMemorySourceUploadsStore.js';
 import { PostgresSourceUploadsStore } from '../modules/uploads/persistence/PostgresSourceUploadsStore.js';
@@ -300,8 +301,9 @@ export async function buildApp(
     generationPlanRepo && generationTrialRepo
       ? new PlanService(generationPlanRepo, generationTrialRepo)
       : null;
+  const assessmentQueue = createSharedQueueStore(process.env);
   await app.register(registerJobRoutes, {
-    Store: createSharedQueueStore(process.env),
+    Store: assessmentQueue,
     jwtSecret: process.env.JWT_SECRET ?? 'dev-secret-change-in-production',
     ...(managedDb ? { db: managedDb } : {}),
     ...(generationPlanService
@@ -509,6 +511,15 @@ export async function buildApp(
       ...(managedDb ? { db: managedDb } : {}),
     };
     registerAssessmentRoutes(app, assessmentService, assessmentAuth);
+    registerLegacyAssessmentRoutes(app, {
+      auth: assessmentAuth,
+      service: assessmentService,
+      store: assessmentStore,
+      reviews: questionReviewStore,
+      finalization: finalizationService,
+      queue: assessmentQueue,
+      plan: generationPlanService,
+    });
     await registerHistoryRoutes(app, historyService, assessmentAuth);
     await registerShareRoutes(app, shareLinkService, {
       assessmentsStore: assessmentStore,

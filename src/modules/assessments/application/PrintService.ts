@@ -39,6 +39,7 @@ export class PrintService {
     workspaceId: string,
     assessmentId: string,
     requestId: string,
+    versionId?: string,
   ): Promise<PrintDocument> {
     const assessment = await this.options.assessmentsStore.getAssessmentById(
       workspaceId,
@@ -53,9 +54,10 @@ export class PrintService {
       });
     }
 
-    // Get latest version
-    const version = await this.options.assessmentsStore.getLatestVersion(workspaceId, assessmentId);
-    if (!version) {
+    const version = versionId
+      ? await this.options.assessmentsStore.getVersionById(workspaceId, versionId)
+      : await this.options.assessmentsStore.getLatestVersion(workspaceId, assessmentId);
+    if (!version || version.assessmentId !== assessmentId) {
       throw new ApiError({
         code: 'RESOURCE_NOT_FOUND',
         message: 'Assessment version not found',

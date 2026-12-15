@@ -1064,6 +1064,137 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+  /v1/assessments:
+    get:
+      security: [{ BearerAuth: [] }]
+      summary: List assessments in the active workspace
+      tags: [Assessments]
+      operationId: legacyListAssessments
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Assessment page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssessmentPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      security: [{ BearerAuth: [] }]
+      summary: Create an assessment draft and generation job
+      tags: [Assessments]
+      operationId: legacyCreateAssessment
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LegacyCreateAssessmentRequest"
+      responses:
+        "201":
+          description: Draft and generation job created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [assessmentId, jobId, status]
+                    properties:
+                      assessmentId: { type: string }
+                      jobId: { type: string }
+                      status: { $ref: "#/components/schemas/JobStatus" }
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /v1/assessments/{assessmentId}:
+    get:
+      security: [{ BearerAuth: [] }]
+      summary: Read an assessment
+      tags: [Assessments]
+      operationId: legacyGetAssessment
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - $ref: "#/components/parameters/AssessmentId"
+      responses:
+        "200":
+          description: Assessment detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssessmentResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/assessments/{assessmentId}/finalize:
+    post:
+      security: [{ BearerAuth: [] }]
+      summary: Finalize the reviewed assessment version
+      tags: [Assessments]
+      operationId: finalizeAssessment
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - $ref: "#/components/parameters/AssessmentId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/CsrfToken"
+      responses:
+        "200":
+          description: Final version created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssessmentResponse"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /v1/assessments/{assessmentId}/exports:
+    post:
+      security: [{ BearerAuth: [] }]
+      summary: Create an export job for a final assessment
+      tags: [Outputs]
+      operationId: createAssessmentExport
+      parameters:
+        - $ref: "#/components/parameters/WorkspaceId"
+        - $ref: "#/components/parameters/AssessmentId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/CsrfToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [format]
+              properties:
+                format: { type: string, enum: [pdf] }
+                includeAnswerKey: { type: boolean, default: true }
+                includeExplanation: { type: boolean, default: false }
+      responses:
+        "202":
+          description: Export job accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [jobId, status]
+                    properties:
+                      jobId: { type: string }
+                      status: { $ref: "#/components/schemas/JobStatus" }
+        "409":
+          $ref: "#/components/responses/Conflict"
   /v1/workspaces/{workspaceId}/assessments:
     get:
       summary: List assessments in the active workspace
@@ -3534,6 +3665,39 @@ components:
             fileName: { type: string }
             pageCount: { type: [integer, "null"] }
             failureCode: { type: [string, "null"] }
+    LegacyCreateAssessmentRequest:
+      type: object
+      required:
+        - sourceMode
+        - gradeId
+        - curriculumVersionId
+        - subjectId
+        - materialIds
+        - assessmentType
+        - difficulty
+        - questionCount
+        - reviewMode
+      properties:
+        title: { type: string, minLength: 1 }
+        sourceMode:
+          { type: string, enum: [catalog, own_pdf, catalog_and_own_pdf] }
+        sourceIds:
+          type: array
+          items: { type: string }
+        gradeId: { type: string }
+        curriculumVersionId: { type: string }
+        subjectId: { type: string }
+        materialIds:
+          type: array
+          minItems: 1
+          items: { type: string }
+        assessmentType:
+          { type: string, enum: [practice, daily, midterm, final, tka] }
+        difficulty: { type: string, enum: [easy, medium, hard, mixed] }
+        questionCount: { type: integer, minimum: 5, maximum: 50, default: 20 }
+        reviewMode: { type: string, enum: [quick, detail] }
+        teacherFocus: { type: string, maxLength: 500 }
+        exampleQuestion: { type: string, maxLength: 3000 }
     CreateAssessmentRequest:
       type: object
       required:

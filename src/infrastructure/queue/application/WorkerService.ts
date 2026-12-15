@@ -27,6 +27,7 @@ import {
   SourceExtractionService,
   StubTextExtractorAdapter,
 } from '../../../modules/sources/application/SourceExtractionService.js';
+import { PrintService } from '../../../modules/assessments/application/PrintService.js';
 import { createStorageAdapter } from '../../storage/createStorageAdapter.js';
 // AI generate deps
 import { QuestionGenerationService } from '../../../modules/assessments/application/QuestionGenerationService.js';
@@ -149,7 +150,7 @@ export class WorkerService {
       aiEnv = parseAiEnv(process.env);
     } catch {
       // fallback to mock if env is misconfigured
-      aiEnv = parseAiEnv({ AI_DRIVER: 'mock' } as any);
+      aiEnv = parseAiEnv({ AI_DRIVER: 'mock' });
     }
 
     const aiAdapter = this.options.aiAdapter ?? buildAiAdapterFromEnv(aiEnv);
@@ -262,7 +263,10 @@ export class WorkerService {
       }),
     );
     this.registry.register(new QuestionRegenerationHandler({ questionGenerationService }));
-    this.registry.register(new ExportPdfHandler());
+    this.registry.register(new ExportPdfHandler(undefined, {
+      print: new PrintService({ assessmentsStore, reviewStore: questionReviewStore }),
+      storage,
+    }));
   }
 
   async start(): Promise<void> {
